@@ -19,7 +19,7 @@ from jstdata.investigation.shell import PaneBar, ProjectHeader, ResearchSidebar,
 
 def test_home_action_uses_research_root():
     spec = get_action("home")
-    assert spec.name == "Research"
+    assert spec.name == "Overview"  # renamed from "Research" in 4b3c6d7
     # Factory returns ResearchRootScreen
     from jstdata.client import JSTDataClient
     from jstdata.investigation.model import Workspace

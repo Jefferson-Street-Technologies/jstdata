@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal, Optional, Union
 
 from rich.markup import escape
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
@@ -77,7 +78,7 @@ class ProjectHeader(Horizontal):
         self._editing = False
 
     def compose(self) -> ComposeResult:
-        yield Label(self._title or "Untitled", id="shell-header-title", markup=False)
+        yield Label(Text(self._title or "Untitled"), id="shell-header-title", markup=False)
         yield Label("✎", id="shell-header-edit", markup=False)
         # Hidden until edit — must not be focusable or it steals autofocus and
         # Input.check_consume_key swallows T/Q/W/digits (jump bindings).
@@ -95,7 +96,7 @@ class ProjectHeader(Horizontal):
         if self._editing:
             return
         if self.is_mounted:
-            self.query_one("#shell-header-title", Label).update(self._title)
+            self.query_one("#shell-header-title", Label).update(Text(self._title))
             self.query_one("#shell-header-input", Input).value = self._title
 
     def begin_edit(self) -> None:
@@ -121,7 +122,7 @@ class ProjectHeader(Horizontal):
         field = self.query_one("#shell-header-input", Input)
         field.value = self._title
         field.can_focus = False
-        self.query_one("#shell-header-title", Label).update(self._title)
+        self.query_one("#shell-header-title", Label).update(Text(self._title))
         self._blur_if_focused(field)
 
     def _commit_edit(self, value: str) -> None:
@@ -132,11 +133,11 @@ class ProjectHeader(Horizontal):
         if not title or title == self._title:
             field.value = self._title
             field.can_focus = False
-            self.query_one("#shell-header-title", Label).update(self._title)
+            self.query_one("#shell-header-title", Label).update(Text(self._title))
             self._blur_if_focused(field)
             return
         self._title = title
-        self.query_one("#shell-header-title", Label).update(title)
+        self.query_one("#shell-header-title", Label).update(Text(title))
         field.value = title
         field.can_focus = False
         self._blur_if_focused(field)
@@ -735,13 +736,13 @@ class _SidebarQueryRow(Static):
                         )
                     else:
                         yield Label(
-                            self._label,
+                            Text(self._label),
                             classes="sidebar-q-title",
                             markup=False,
                         )
                 else:
                     yield Label(
-                        self._label or f"Query {self.query_id}",
+                        Text(self._label or f"Query {self.query_id}"),
                         classes="sidebar-q-title",
                         markup=False,
                     )
@@ -906,7 +907,7 @@ class _SidebarActiveItem(Static):
     def compose(self) -> ComposeResult:
         with Horizontal(classes="sqc-item-row"):
             yield Label("·", classes="sqc-item-mark", markup=False)
-            yield Label(self._label, classes="sqc-item-label", markup=False)
+            yield Label(Text(self._label), classes="sqc-item-label", markup=False)
             yield Label("✕", classes="sidebar-remove")
 
     def on_click(self, event) -> None:  # noqa: ANN001
@@ -961,7 +962,7 @@ class _SidebarResourceRow(Static):
     def compose(self) -> ComposeResult:
         with Horizontal(classes="sidebar-row"):
             yield Label(" ", classes="sidebar-jump-num", markup=True)
-            yield Label(self._label, classes="sidebar-res-title", markup=False)
+            yield Label(Text(self._label), classes="sidebar-res-title", markup=False)
             if self.removable:
                 yield Label("✕", classes="sidebar-remove")
 

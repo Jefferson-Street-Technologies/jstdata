@@ -5,6 +5,7 @@ from __future__ import annotations
 import webbrowser
 
 from rich.markup import escape
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
@@ -221,7 +222,7 @@ class PublishedModal(ModalScreen[None]):
             if self.report_title:
                 headline = f"{escape(self.report_title)}\n{headline}"
             yield Static(headline, id="published-headline", markup=True)
-            yield Label(self.url, id="published-url", markup=False)
+            yield Label(Text(self.url), id="published-url", markup=False)
             yield Label("Press [bold]c[/bold] to copy this link", id="published-copy-status", markup=True)
             body = (
                 "The page's text is updated on the same link; its results are "
@@ -303,7 +304,7 @@ class PublishDraftScreen(Screen[str | None]):
             markup=False,
         )
         if self._error is not None:
-            yield Static(self._error, id="draft-error", markup=False)
+            yield Static(Text(self._error), id="draft-error", markup=False)
         yield TextArea(self._draft, id="draft-body", soft_wrap=True)
         yield Label(
             "[bold]ctrl+s[/bold] save and continue  ·  [bold]esc[/bold] cancel",

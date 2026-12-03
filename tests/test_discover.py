@@ -160,7 +160,8 @@ def test_discover_is_registered():
 
     spec = get_action("discover")
     assert spec.name == "Discover"
-    assert "action add discover" in spec.to_dict()["example"]
+    # Examples use the in-TUI ``:add`` palette grammar (1959dca).
+    assert ":add discover" in spec.to_dict()["example"]
     assert any(a["name"] == "mode" for a in spec.to_dict()["arguments"])
     keys = {b["key"] for b in spec.to_dict()["bindings"]}
     assert "/" in keys

@@ -258,6 +258,21 @@ def update_investigation(
     return inv
 
 
+def _sync_edited_remarks(query: Query) -> None:
+    """Refresh legacy mirrors after an explicit remarks edit.
+
+    ``sync_legacy_annotation_fields`` leaves the mirrors alone when
+    ``remarks`` is empty (so direct ``Query(annotations=...)`` construction
+    still serializes). After an edit that removes every remark, the stale
+    mirrors would be persisted and migrated back into a remark on reload,
+    so clear them here.
+    """
+    if not query.remarks:
+        query.annotations = None
+        query.notes_on = []
+    query.sync_legacy_annotation_fields()
+
+
 def update_query(
     inv: Investigation,
     query_id: int,
@@ -285,7 +300,7 @@ def update_query(
             r if isinstance(r, QueryRemark) else QueryRemark.from_dict(r, label="remark")
             for r in remarks
         ]
-        query.sync_legacy_annotation_fields()
+        _sync_edited_remarks(query)
     elif annotations is not None:
         stripped = annotations.strip()
         cited = [
@@ -297,7 +312,7 @@ def update_query(
             else []
         )
         query.remarks = free + cited
-        query.sync_legacy_annotation_fields()
+        _sync_edited_remarks(query)
     if persist:
         persist_investigation(inv, app_dir=app_dir)
     return query
