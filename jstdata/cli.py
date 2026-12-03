@@ -735,21 +735,65 @@ def agent_guide_nested() -> None:
     default="all",
     required=False,
 )
-def agent_install_cmd(target: str) -> None:
-    """Install the jst skill into user-level agent skill directories.
+@click.option(
+    "--no-mcp",
+    is_flag=True,
+    help="Only install the skill; don't add the jstdata MCP connector.",
+)
+@click.option(
+    "--site-url",
+    default=None,
+    help="Website whose /mcp endpoint to register (default: JSTDATA_SITE_URL, "
+    "config site_url, or https://www.jeffersonst.io).",
+)
+def agent_install_cmd(target: str, no_mcp: bool, site_url: Optional[str]) -> None:
+    """Install the jst skill and the jstdata MCP connector for your agents.
+
+    Copies the skill into ~/.claude, ~/.cursor and ~/.agents, and registers
+    the remote MCP server {site}/mcp with Claude Code (`claude mcp add`) and
+    Cursor (~/.cursor/mcp.json). Existing jstdata entries are left as they are.
 
     \b
     jst agent install
     jst agent install cursor
-    jst agent install all
+    jst agent install all --no-mcp
     """
-    from .agent.install import install_skill
+    from .agent.install import install_mcp, install_skill
+
+    mcp_results = []
+    if not no_mcp:
+        from .publish import PublishError, check_site_url
+
+        try:
+            site = check_site_url(site_url or _site_url())
+        except PublishError as e:
+            click.secho(f"Error: {e}", fg="red", err=True)
+            sys.exit(2)
+        # Before the skill install, which creates ~/.cursor on its own.
+        mcp_results = install_mcp(target, site)
 
     paths = install_skill(target)
     click.echo("Installed jst skill:")
     for path in paths:
         click.echo(f"  {path}")
     click.echo()
+    if mcp_results:
+        click.echo("jstdata MCP connector:")
+        for r in mcp_results:
+            if r.status == "added":
+                click.echo(f"  {r.app}: added ({r.detail})")
+            elif r.status == "exists":
+                click.echo(f"  {r.app}: already set up, skipped")
+            elif r.status == "skipped":
+                click.echo(f"  {r.app}: skipped - {r.detail}")
+            else:
+                click.secho(f"  {r.app}: not added - {r.detail}", fg="yellow")
+        if any(r.status in ("added", "exists") for r in mcp_results):
+            click.echo(
+                "Your AI app will ask you to sign in to Jefferson Street the "
+                "first time it uses jstdata."
+            )
+        click.echo()
     click.echo("If the agent does not pick it up automatically, say:")
     click.echo("  Use the jst skill. Then run `jst agent guide` and follow it.")
 
