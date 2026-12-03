@@ -34,7 +34,25 @@ pip install .
 jst login
 ```
 
-Credentials are saved to `~/.jstdata/config.json` with secure permissions.
+`jst login` opens your browser. Sign in to Jefferson Street, click **Allow**,
+and the CLI receives an API key made for this machine (named
+`jst CLI – <hostname>`; you can revoke it on the website). The key is checked
+against the API and saved to `~/.jstdata/config.json` with secure permissions.
+
+```bash
+jst login --no-browser                      # print the sign-in address instead (SSH, containers)
+jst login --paste                           # paste a key from the website at a hidden prompt
+jst login --api-key "$KEY"                  # CI: save a key without a browser
+echo "$KEY" | jst login                     # CI: a key piped on stdin also works
+jst login --site-url http://localhost:3000  # sign in against another website
+```
+
+The browser flow is OAuth 2.1 with PKCE: the CLI listens on
+`http://127.0.0.1:<random port>/callback` for the redirect, gives up after 5
+minutes, and keeps only the API key. `JSTDATA_API_KEY` set in the environment
+is saved by `jst login` without a browser. The website defaults to
+`JSTDATA_SITE_URL`, then `jst config set site_url …`, then
+`https://www.jeffersonst.io`.
 
 ### Environment Variables
 

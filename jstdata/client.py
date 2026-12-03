@@ -290,7 +290,7 @@ class JSTDataClient:
     @property
     def api_key(self):
         if not self._cfg.api_key:
-            raise ApiKeyNotSetError("API key is not set. Run 'jstdata login' or set JSTDATA_API_KEY.")
+            raise ApiKeyNotSetError("API key is not set. Run 'jst login' or set JSTDATA_API_KEY.")
         return self._cfg.api_key
 
     @property

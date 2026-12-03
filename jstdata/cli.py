@@ -1,3 +1,4 @@
+import os
 import sys
 import click
 import requests
@@ -73,25 +74,114 @@ def cli(ctx):
 cli.add_command(actions_group, "actions")
 
 
-@cli.command()
-@click.option("--api-key", prompt="Enter your Jefferson Street API Key", hide_input=True, help="Your API Key")
-def login(api_key):
-    """
-    Authenticate with the Jefferson Street API.
-    """
+def _stdin_is_tty() -> bool:
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
+def _save_api_key(api_key: str, *, email: Optional[str] = None) -> None:
+    """Validate ``api_key`` against the API and save it to the config file."""
     click.echo("Validating API key...")
     try:
-        if client.validate_key(api_key):
-            click.secho("Success! Authenticated.", fg="green")
-            client._cfg.write(api_key=api_key)
-            from .client import CONFIG_FILE
-            click.echo(f"Configuration saved to {CONFIG_FILE.absolute()}")
-        else:
-            click.secho("Error: Invalid API key.", fg="red", err=True)
-            sys.exit(1)
+        valid = client.validate_key(api_key)
     except Exception as e:
-        click.secho(f"Error during validation: {e}", fg="red", err=True)
+        # requests errors quote the URL, which carries the key as a param.
+        message = str(e).replace(api_key, f"{api_key[:4]}...{api_key[-4:]}")
+        click.secho(f"Error during validation: {message}", fg="red", err=True)
         sys.exit(1)
+    if not valid:
+        click.secho("Error: Invalid API key.", fg="red", err=True)
+        sys.exit(1)
+    client._cfg.write(api_key=api_key)
+    from .client import CONFIG_FILE
+
+    if email:
+        click.secho(f"Success! Signed in as {email}.", fg="green")
+    else:
+        click.secho("Success! Authenticated.", fg="green")
+    click.echo(f"Configuration saved to {CONFIG_FILE.absolute()}")
+    env_key = os.environ.get("JSTDATA_API_KEY")
+    if env_key and env_key != api_key:
+        click.echo(
+            "Note: JSTDATA_API_KEY is set in your environment and takes "
+            "precedence over the saved key."
+        )
+
+
+@cli.command()
+@click.option(
+    "--api-key",
+    envvar="JSTDATA_API_KEY",
+    show_envvar=True,
+    help="Save this API key instead of signing in through the browser.",
+)
+@click.option(
+    "--paste",
+    is_flag=True,
+    help="Paste an API key at a hidden prompt instead of using the browser.",
+)
+@click.option(
+    "--no-browser",
+    is_flag=True,
+    help="Print the sign-in address instead of opening a browser.",
+)
+@click.option(
+    "--site-url",
+    default=None,
+    help="Website to sign in with (default: JSTDATA_SITE_URL, config "
+    "site_url, or https://www.jeffersonst.io).",
+)
+def login(api_key, paste, no_browser, site_url):
+    """
+    Sign in to Jefferson Street and save an API key.
+
+    By default this opens your browser: sign in on the website, click Allow,
+    and the CLI receives a key for this machine. Use --api-key KEY (or
+    JSTDATA_API_KEY, or pipe a key on stdin) for CI, or --paste to type a key.
+
+    \b
+    jst login
+    jst login --no-browser
+    jst login --paste
+    jst login --api-key KEY
+    """
+    if not api_key and paste:
+        api_key = click.prompt(
+            "Enter your Jefferson Street API Key", hide_input=True
+        ).strip()
+    elif not api_key and not _stdin_is_tty():
+        # CI: `echo $KEY | jst login`. An empty stdin falls through to the
+        # browser flow.
+        api_key = click.get_text_stream("stdin").readline().strip()
+    if api_key:
+        _save_api_key(api_key)
+        return
+
+    from .auth.browser_login import BrowserLoginError, run_browser_login
+    from .publish import PublishError, check_site_url
+
+    try:
+        site = check_site_url(site_url or _site_url())
+    except PublishError as e:
+        click.secho(f"Error: {e}", fg="red", err=True)
+        sys.exit(2)
+
+    click.echo(f"Signing in with {site}...")
+    try:
+        result = run_browser_login(
+            site, open_browser=not no_browser, echo=click.echo
+        )
+    except KeyboardInterrupt:
+        click.echo()
+        click.secho("Login cancelled.", fg="yellow", err=True)
+        sys.exit(130)
+    except BrowserLoginError as e:
+        click.secho(f"Error: {e}", fg="red", err=True)
+        sys.exit(1)
+    _save_api_key(result.api_key, email=result.email)
+
 
 @cli.group()
 def config():
@@ -1686,7 +1776,7 @@ if __name__ == "__main__":
     except ApiKeyNotSetError as e:
         click.secho(f"Error: {e}", fg="red", err=True)
         if sys.stdin.isatty():
-            if click.confirm("Would you like to run 'jstdata login' now?"):
+            if click.confirm("Would you like to run 'jst login' now?"):
                 # Use click.Context to invoke the login command
                 ctx = cli.make_context("login", [])
                 cli.invoke(ctx)
