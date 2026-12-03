@@ -34,7 +34,25 @@ pip install .
 jst login
 ```
 
-Credentials are saved to `~/.jstdata/config.json` with secure permissions.
+`jst login` opens your browser. Sign in to Jefferson Street, click **Allow**,
+and the CLI receives an API key made for this machine (named
+`jst CLI – <hostname>`; you can revoke it on the website). The key is checked
+against the API and saved to `~/.jstdata/config.json` with secure permissions.
+
+```bash
+jst login --no-browser                      # print the sign-in address instead (SSH, containers)
+jst login --paste                           # paste a key from the website at a hidden prompt
+jst login --api-key "$KEY"                  # CI: save a key without a browser
+echo "$KEY" | jst login                     # CI: a key piped on stdin also works
+jst login --site-url http://localhost:3000  # sign in against another website
+```
+
+The browser flow is OAuth 2.1 with PKCE: the CLI listens on
+`http://127.0.0.1:<random port>/callback` for the redirect, gives up after 5
+minutes, and keeps only the API key. `JSTDATA_API_KEY` set in the environment
+is saved by `jst login` without a browser. The website defaults to
+`JSTDATA_SITE_URL`, then `jst config set site_url …`, then
+`https://www.jeffersonst.io`.
 
 ### Environment Variables
 
@@ -179,6 +197,7 @@ First `jst` / `jst new` / `jst open` also bootstraps the bundled `tutorial`
 jst agent guide
 jst agent install          # Codex, Claude Code, Cursor (~/.agents, ~/.claude, ~/.cursor)
 jst agent install cursor
+jst agent install --no-mcp # skill only, no MCP connector
 ```
 
 `jst agent guide` is the versioned operating manual (hard rules, modes, recipes,
@@ -187,6 +206,22 @@ inventing ids. `jst agent install` copies a tiny pointer skill (`run jst agent
 guide`) into user-level skill directories. Discovery is not guaranteed — if the
 agent does not pick it up, say: *Use the jst skill. Then run `jst agent guide`
 and follow it.* (`jst agent-guide` still works but is deprecated.)
+
+`jst agent install` also registers the Jefferson Street MCP connector
+(`https://www.jeffersonst.io/mcp`, or `<site_url>/mcp`) under the name
+`jstdata`:
+
+- **Claude Code**: runs `claude mcp add --transport http --scope user jstdata <site>/mcp`
+  when `claude` is on your PATH (skipped if `claude mcp get jstdata` finds one).
+- **Cursor**: adds `"jstdata": {"url": "<site>/mcp"}` under `mcpServers` in
+  `~/.cursor/mcp.json` when `~/.cursor` exists. Other entries are kept; an
+  existing `jstdata` entry or a file that isn't valid JSON is left alone.
+- **Codex**: skill only.
+
+Your AI app will ask you to sign in to Jefferson Street the first time it uses
+jstdata. A failure here prints a warning (with the command to run yourself) and
+never fails the skill install. Use `--no-mcp` to skip it, or `--site-url` to
+point at another website.
 
 ## The Scriptable API CLI (`jst api`)
 
