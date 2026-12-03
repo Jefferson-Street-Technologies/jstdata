@@ -1511,6 +1511,10 @@ def test_home_recent_lists_8k_events_and_filters_by_item(tmp_path):
         app = InvestigationHost(client, app_dir=tmp_path)
         async with app.run_test() as pilot:
             await pilot.pause()
+            # The host now lands on ResearchRootScreen (bf7e18a); the
+            # five-destination HomeScreen hub is pushed explicitly.
+            await app.push_screen(HomeScreen(client, app.workspace))
+            await pilot.pause()
             assert isinstance(app.screen, HomeScreen)
             await pilot.press("1")
             await pilot.pause(0.3)
@@ -1523,7 +1527,9 @@ def test_home_recent_lists_8k_events_and_filters_by_item(tmp_path):
 
             await pilot.press("space")
             await pilot.pause()
-            assert "cik:96021" in home.workspace.entity
+            # Collect goes through the logged workspace op, which resyncs the
+            # host's live workspace from disk.
+            assert "cik:96021" in app.workspace.entity
 
             await pilot.press("f")  # EARNINGS
             await pilot.pause(0.3)

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from rich.text import Text
+
 from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -38,11 +40,11 @@ class ProjectRow(ListItem):
             )
         )
         yield Label(
-            f"{mark}{self.data.title}",
+            Text(f"{mark}{self.data.title}"),
             classes="proj-title",
             markup=False,
         )
-        yield Label(detail, classes="proj-detail", markup=False)
+        yield Label(Text(detail), classes="proj-detail", markup=False)
 
 
 class ProjectPickerApp(App[Optional[str]]):

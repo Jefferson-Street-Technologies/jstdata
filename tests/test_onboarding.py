@@ -249,6 +249,19 @@ def test_coach_follows_into_workspace_drawer(tmp_path):
     asyncio.run(run())
 
 
+async def _push_home_hub(app, pilot):
+    """Open the five-destination HomeScreen hub.
+
+    The host lands on ResearchRootScreen since the chart-first shell
+    (bf7e18a), so the hub is pushed explicitly.
+    """
+    from jstdata.investigation.home import HomeScreen
+
+    await app.push_screen(HomeScreen(app.client, app.workspace))
+    await pilot.pause()
+    assert isinstance(app.screen, HomeScreen)
+
+
 def test_queries_destination_highlights_create_row(tmp_path):
     from textual.widgets import ListView
 
@@ -260,6 +273,7 @@ def test_queries_destination_highlights_create_row(tmp_path):
             await pilot.pause()
             app.workspace.add_metric("gdp")
             app.workspace.add_entity("france")
+            await _push_home_hub(app, pilot)
             await pilot.press("5")
             await pilot.pause()
             assert app.screen.query_one("#home-list", ListView).index == 0
@@ -358,6 +372,7 @@ def test_workspace_destination_highlights_first_item(tmp_path):
             await pilot.pause()
             app.workspace.add_metric("gdp")
             app.workspace.add_entity("france")
+            await _push_home_hub(app, pilot)
             await pilot.press("4")
             await pilot.pause()
             assert app.screen.query_one("#home-list", ListView).index == 1

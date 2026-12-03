@@ -56,7 +56,10 @@ def test_metric_and_entity_views_registered():
     assert entity.name == "Entity"
     entity_args = {a["name"] for a in entity.to_dict()["arguments"]}
     assert {"direction", "relationship", "relation_taxonomy", "taxonomy"} <= entity_args
-    assert any(b["key"] == "d" for b in entity.to_dict()["bindings"])
+    # Relationships load in both directions together; the old "d" direction
+    # toggle was removed (bf7e18a), "tab" switches metrics / relationships.
+    entity_keys = {b["key"] for b in entity.to_dict()["bindings"]}
+    assert "tab" in entity_keys and "d" not in entity_keys
     ids = {s.id for s in list_actions()}
     assert {"metric", "entity", "table", "release"} <= ids
 
