@@ -14,10 +14,82 @@ from textual.timer import Timer
 from textual.widgets import Input, Label, Static
 
 from ..ui_primitives import ActionButton
+from .tabs import MAJOR_LABELS, MAJOR_ORDER, MajorTab
 
 JumpKind = Literal["queries", "workspace"]
 # ("query", query_id) or ("resource", resource_type, resource_id)
 ArmedRemove = Union[tuple[str, int], tuple[str, str, str]]
+
+
+class MajorTabBar(Static):
+    """Session major tabs: Data · Research · History (click or Shift+D/R/H)."""
+
+    class Selected(Message):
+        def __init__(self, major: MajorTab) -> None:
+            self.major = major
+            super().__init__()
+
+    DEFAULT_CSS = """
+    MajorTabBar {
+        height: 1;
+        width: 100%;
+        background: #0a0a0a;
+        color: #e5e5e5;
+        padding: 0 1;
+    }
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__("", markup=True, **kwargs)
+        self._active: MajorTab = "research"
+        self._hits: list[tuple[int, int, MajorTab]] = []
+
+    def set_active(self, major: MajorTab) -> None:
+        self._active = major
+        if self.is_mounted:
+            self._paint()
+
+    def on_mount(self) -> None:
+        self._paint()
+
+    def _paint(self) -> None:
+        hits: list[tuple[int, int, MajorTab]] = []
+        parts: list[str] = []
+        col = 0
+        for i, major in enumerate(MAJOR_ORDER):
+            if i:
+                parts.append("  ")
+                col += 2
+            label = MAJOR_LABELS[major]
+            hint = {"data": "D", "research": "R", "history": "H"}[major]
+            plain = f" {label} {hint} "
+            start = col
+            col += len(plain)
+            hits.append((start, col, major))
+            if major == self._active:
+                parts.append(
+                    f"[bold #0a0a0a on #4ade80] {escape(label)} "
+                    f"[dim]{hint}[/] [/]"
+                )
+            else:
+                parts.append(
+                    f"[on #1a1a1a] {escape(label)} [dim]{hint}[/] [/]"
+                )
+        self._hits = hits
+        self.update("".join(parts))
+
+    def on_click(self, event) -> None:  # noqa: ANN001
+        try:
+            local_x = event.screen_x - self.region.x - 1
+        except Exception:  # noqa: BLE001
+            return
+        if local_x < 0:
+            return
+        for start, end, major in self._hits:
+            if start <= local_x < end:
+                self.post_message(self.Selected(major))
+                event.stop()
+                return
 
 
 class ProjectHeader(Horizontal):

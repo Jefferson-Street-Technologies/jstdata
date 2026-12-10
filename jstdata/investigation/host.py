@@ -769,22 +769,44 @@ class InvestigationHost(App):
         Binding("escape", "back", "Back"),
         Binding("question_mark", "show_shortcuts_hint", "Shortcuts", key_display="?"),
         Binding(":", "command_palette", "Command", key_display=":"),
-        Binding("H", "go_home", "Home", key_display="H"),
-        # Tree depth via arrows. Sibling nav on Ctrl+n/p; ``N`` is new tab.
+        # Pane bar Home chip still calls go_home; Shift+H is History major tab.
+        Binding("g", "go_home", "Home", key_display="g"),
+        Binding(
+            "D",
+            "major_data",
+            "Data",
+            key_display="D",
+            priority=True,
+        ),
+        Binding(
+            "R",
+            "major_research",
+            "Research",
+            key_display="R",
+            priority=True,
+        ),
+        Binding(
+            "H",
+            "major_history",
+            "History",
+            key_display="H",
+            priority=True,
+        ),
+        # Tree depth via arrows. Sibling nav on Ctrl+n/p; ``N`` is new minor tab.
         Binding("ctrl+n", "next_sibling", "Next sibling", show=False),
         Binding("ctrl+p", "prev_sibling", "Prev sibling", show=False),
         Binding("down", "next_sibling", "Next sibling", show=False),
         Binding("up", "prev_sibling", "Prev sibling", show=False),
-        Binding("N", "new_investigation_tab", "New tab", key_display="N"),
+        Binding("N", "new_minor_tab", "New tab", key_display="N"),
         Binding("P", "parent_action", "To parent", key_display="P"),
         Binding("right", "child_action", "Into child", show=False),
         Binding("left", "parent_action", "To parent", show=False),
         Binding("t", "tutorials", "Tutorials", key_display="t"),
         Binding("T", "tab_jump", "Jump tabs", key_display="T"),
-        # Investigation tabs within the open project (`{` / `}`).
-        Binding("{", "prev_investigation", "Prev investigation tab", show=False),
-        Binding("}", "next_investigation", "Next investigation tab", show=False),
-        Binding("L", "show_activity", "Research activity", key_display="L"),
+        # Legacy investigation-tab chords (no-op / minor-tab neighbors after M2).
+        Binding("{", "prev_minor_tab", "Prev minor tab", show=False),
+        Binding("}", "next_minor_tab", "Next minor tab", show=False),
+        Binding("L", "major_history", "History", key_display="L"),
         Binding("slash", "universal_search", "Search", show=False),
         Binding("F", "feedback_prompt", "Feedback", key_display="F"),
         Binding("exclamation_mark", "bug_report", "Bug report", key_display="!"),
@@ -826,6 +848,11 @@ class InvestigationHost(App):
         self.workspace = Workspace()
         self.input_context = ResearchContext()
         self.labels: dict[str, str] = {}
+        from .shell import ShellTabState
+
+        self.shell_tabs = ShellTabState()
+        self.shell_tabs.ensure_data_hub()
+        self.shell_tabs.ensure_research_overview()
         self._order: list[int] = []
         self._ws_order: list[int] = []
         # investigation_id → display title for tab chrome
@@ -1755,12 +1782,16 @@ class InvestigationHost(App):
             "go_home",
             "universal_search",
             "new_investigation_tab",
+            "new_minor_tab",
             "tab_jump",
             "save_active_query",
             "edit_active_query",
             "feedback_prompt",
             "bug_report",
             "show_activity",
+            "major_data",
+            "major_research",
+            "major_history",
         } and isinstance(self.focused, Input):
             return False
         tree_actions = {
@@ -1772,6 +1803,8 @@ class InvestigationHost(App):
             "parent_action",
             "next_investigation",
             "prev_investigation",
+            "prev_minor_tab",
+            "next_minor_tab",
             "show_help",
         }
         if action in tree_actions:
@@ -1814,7 +1847,11 @@ class InvestigationHost(App):
         self._activate_action(ROOT_ACTION_ID)
 
     def action_new_investigation_tab(self) -> None:
-        """Shift+N / pane ``+`` — create a blank investigation in this project."""
+        """Compat: pane ``+`` / N now opens a Session minor tab."""
+        self.action_new_minor_tab()
+
+    def action_new_investigation_tab_legacy(self) -> None:
+        """Former multi-investigation tab create (kept for tests / recovery)."""
         # Leave the Shift+T tab menu if it's open.
         try:
             from ..actions.screen import BaseScreen
@@ -2038,7 +2075,7 @@ class InvestigationHost(App):
     def refresh_shell_chrome(self, screen: Screen | None = None) -> None:
         """Push project/tabs/sidebar state into the front BaseScreen shell."""
         from ..actions.screen import BaseScreen
-        from .shell import PaneBar, ProjectHeader, ResearchSidebar
+        from .shell import MajorTabBar, PaneBar, ProjectHeader, ResearchSidebar
 
         target = screen or self.screen
         if not isinstance(target, BaseScreen) or not target.SHELL_ENABLED:
@@ -2055,18 +2092,32 @@ class InvestigationHost(App):
             title = self.investigation.title or self.investigation.id
         if self.project and self.project_id:
             title = self.project.title or self.project_id
+        # Prefer session title when active pointer names a session.
+        if self.active and getattr(self.active, "session", None):
+            try:
+                from .session_store import try_load_session
+
+                session = try_load_session(
+                    self.active.session, app_dir=self.app_dir
+                )
+                if session is not None:
+                    title = session.title or session.id
+            except Exception:  # noqa: BLE001
+                pass
         header.set_project(title)
 
-        order = list(self.project.investigations) if self.project else []
-        if not order and self.active:
-            order = [self.active.investigation]
+        try:
+            major_bar = target.query_one("#shell-major-tabs", MajorTabBar)
+            major_bar.set_active(self.shell_tabs.major)
+        except Exception:  # noqa: BLE001
+            pass
+
+        order, labels, active_minor = self.shell_tabs.pane_order_labels()
         marks: dict[str, str] = {}
-        for inv_id, mark in getattr(self, "_tab_activity_marks", {}).items():
-            marks[inv_id] = mark
         pane_bar.set_tabs(
             order,
-            labels=self._inv_titles,
-            active=self.active.investigation if self.active else None,
+            labels=labels,
+            active=active_minor,
             marks=marks,
         )
 
@@ -3533,54 +3584,295 @@ class InvestigationHost(App):
                 except Exception:  # noqa: BLE001
                     pass
 
-    def action_show_activity(self) -> None:
-        """Open the Research activity trail drawer (Shift+L)."""
-        from .artifact_modal import ArtifactModal
+    def action_major_data(self) -> None:
+        self.switch_major_tab("data")
 
-        def _opened(result: object | None) -> None:
-            if not result:
+    def action_major_research(self) -> None:
+        self.switch_major_tab("research")
+
+    def action_major_history(self) -> None:
+        self.switch_major_tab("history")
+
+    def switch_major_tab(self, major: str) -> None:
+        """Switch Data / Research / History and show the matching surface."""
+        from .shell import MajorTab
+
+        if major not in ("data", "research", "history"):
+            return
+        typed: MajorTab = major  # type: ignore[assignment]
+        self.shell_tabs.major = typed
+        if typed == "data":
+            self.shell_tabs.ensure_data_hub()
+            self._activate_minor_tab(self.shell_tabs.active_id("data"))
+        elif typed == "research":
+            self.shell_tabs.ensure_research_overview()
+            self._sync_research_minors_from_actions()
+            self._activate_minor_tab(self.shell_tabs.active_id("research"))
+        else:
+            self._show_history_screen()
+        self.refresh_shell_chrome()
+
+    def select_minor_tab_digit(self, digit: int) -> bool:
+        """Digits 1–9 select a minor tab under the active major tab."""
+        if self.shell_tabs.major == "history":
+            return False
+        index = 10 if digit == 0 else digit
+        if index < 1 or index > 9:
+            return False
+        tab = self.shell_tabs.select_minor_index(index)
+        if tab is None:
+            self.notify(f"No tab {index}", severity="warning")
+            return True
+        self._activate_minor_tab(tab.id)
+        self.refresh_shell_chrome()
+        return True
+
+    def select_minor_tab(self, tab_id: str) -> None:
+        if not self.shell_tabs.select_minor(tab_id):
+            return
+        self._activate_minor_tab(tab_id)
+        self.refresh_shell_chrome()
+
+    def close_minor_tab(self, tab_id: str) -> None:
+        nxt = self.shell_tabs.close_minor(tab_id)
+        if nxt:
+            self._activate_minor_tab(nxt)
+        self.refresh_shell_chrome()
+
+    def action_prev_minor_tab(self) -> None:
+        self._nudge_minor_tab(-1)
+
+    def action_next_minor_tab(self) -> None:
+        self._nudge_minor_tab(1)
+
+    def _nudge_minor_tab(self, delta: int) -> None:
+        tabs = self.shell_tabs.list_minors()
+        if len(tabs) < 2:
+            return
+        active = self.shell_tabs.active_id()
+        ids = [t.id for t in tabs]
+        try:
+            idx = ids.index(active) if active else 0
+        except ValueError:
+            idx = 0
+        nxt = ids[(idx + delta) % len(ids)]
+        self.select_minor_tab(nxt)
+
+    def action_new_minor_tab(self) -> None:
+        """N / + — new Data inspect tab, or new Research query draft."""
+        if self.shell_tabs.major == "history":
+            self.notify("History has no minor tabs", severity="information")
+            return
+        if self.shell_tabs.major == "data":
+            self.open_data_new_tab()
+            return
+        # Research: keep chart-first workbench — ensure draft + open query view.
+        try:
+            draft = self.ensure_draft_query()
+        except Exception as exc:  # noqa: BLE001
+            self.notify(str(exc), severity="error")
+            return
+        from .shell import MinorTab
+
+        tab = MinorTab(
+            id=f"query-{draft.id}",
+            label=draft.name or f"Query {draft.id}",
+            kind="query",
+            payload={"query_id": draft.id},
+        )
+        self.shell_tabs.add_minor(tab, major="research", activate=True)
+        self.open_child_view(
+            "query",
+            args={"query_id": draft.id},
+            description=tab.label,
+        )
+        self.refresh_shell_chrome()
+
+    def open_data_new_tab(self, *, kind: str | None = None) -> None:
+        from .data_hub import DataNewTabModal
+
+        def _done(result: object | None) -> None:
+            if not result or not isinstance(result, tuple) or len(result) != 3:
                 return
-            if isinstance(result, str):
-                event_id, mode = result, "inspect"
-            elif isinstance(result, dict):
-                event_id = result.get("event_id")
-                mode = result.get("mode") or "inspect"
+            data_kind, resource_id, label = result
+            self._open_data_resource(str(data_kind), str(resource_id), str(label))
+
+        self.push_screen(DataNewTabModal(self.client, kind=kind), _done)
+
+    def _open_data_resource(
+        self, kind: str, resource_id: str, label: str
+    ) -> None:
+        from .shell import MinorTab
+
+        tab_id = f"{kind}:{resource_id}"
+        tab = MinorTab(
+            id=tab_id,
+            label=(label or resource_id)[:28],
+            kind=kind,
+            payload={"id": resource_id},
+        )
+        try:
+            self.shell_tabs.add_minor(tab, major="data", activate=True)
+        except ValueError as exc:
+            self.notify(str(exc), severity="warning")
+            return
+        self.shell_tabs.major = "data"
+        if label:
+            remember = getattr(self, "remember_label", None)
+            if callable(remember):
+                remember(resource_id, label)
             else:
-                return
-            if not event_id:
-                return
-            if mode == "rerun":
-                try:
-                    from ..ops.rerun import rerun_event
+                self.labels[resource_id] = label
+        self._show_data_resource_view(kind, resource_id, label)
+        self.refresh_shell_chrome()
 
-                    out = rerun_event(
-                        str(event_id),
-                        refresh=True,
-                        client=self.client,
-                        app_dir=self.app_dir,
-                    )
-                    if out.status == "error":
-                        self.notify(out.error or "Rerun failed", severity="error")
-                    else:
-                        self.notify(f"Reran → {out.event_id}")
-                        self.refresh_shell_chrome()
-                except Exception as exc:  # noqa: BLE001
-                    self.notify(str(exc), severity="error")
-                return
-            self.push_screen(
-                ArtifactModal(str(event_id), app_dir=self.app_dir)
+    def _show_data_resource_view(
+        self, kind: str, resource_id: str, label: str
+    ) -> None:
+        from .model import focus_replace_context
+
+        parent = getattr(self, "input_context", None)
+        if kind == "entity":
+            ctx = focus_replace_context(parent, entity=[resource_id])
+        elif kind == "metric":
+            ctx = focus_replace_context(parent, metric=[resource_id])
+        elif kind == "release":
+            ctx = focus_replace_context(parent, release=[resource_id])
+        else:
+            ctx = None
+        self.open_child_view(
+            kind,
+            context=ctx,
+            description=label or resource_id,
+        )
+
+    def _activate_minor_tab(self, tab_id: str | None) -> None:
+        if not tab_id:
+            return
+        tab = self.shell_tabs.get(tab_id)
+        if tab is None:
+            return
+        if tab.kind == "hub":
+            self._show_data_hub()
+            return
+        if tab.kind == "overview":
+            self.action_go_home()
+            return
+        if tab.kind == "query":
+            qid = tab.payload.get("query_id")
+            if qid is not None:
+                self.open_child_view(
+                    "query",
+                    args={"query_id": int(qid)},
+                    description=tab.label,
+                )
+            return
+        if tab.kind in {"entity", "metric", "release"}:
+            rid = str(tab.payload.get("id") or "")
+            if rid:
+                self._show_data_resource_view(tab.kind, rid, tab.label)
+            return
+        if tab.kind == "action":
+            aid = tab.payload.get("action_id")
+            if aid is not None and self.investigation:
+                try:
+                    self._activate_action(int(aid))
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _show_data_hub(self) -> None:
+        from .data_hub import DataHubScreen
+
+        self._pop_transient_overlays()
+        while len(self.screen_stack) > 2:
+            self.pop_screen()
+        screen = DataHubScreen()
+        if len(self.screen_stack) <= 1:
+            self.push_screen(screen)
+        else:
+            self.switch_screen(screen)
+        self.call_later(self.refresh_shell_chrome)
+
+    def _show_history_screen(self) -> None:
+        from .history_screen import HistoryScreen
+
+        self._pop_transient_overlays()
+        while len(self.screen_stack) > 2:
+            self.pop_screen()
+        screen = HistoryScreen(
+            project_id=self.project_id
+            or (
+                getattr(self.active, "session", None) if self.active else None
+            ),
+            investigation_id=(
+                self.active.investigation if self.active else None
+            ),
+            app_dir=self.app_dir,
+        )
+        if len(self.screen_stack) <= 1:
+            self.push_screen(screen)
+        else:
+            self.switch_screen(screen)
+        self.call_later(self.refresh_shell_chrome)
+
+    def _sync_research_minors_from_actions(self) -> None:
+        """Ensure open query actions appear as Research minor tabs."""
+        from .shell import MinorTab
+
+        self.shell_tabs.ensure_research_overview()
+        if not self.investigation:
+            return
+        for action in self.investigation.actions.values():
+            if action.type != "query":
+                continue
+            qid = action.args.get("query_id")
+            if qid is None:
+                continue
+            label = action.description or f"Query {qid}"
+            try:
+                q = self.investigation.get_query(int(qid))
+                label = q.name or label
+            except Exception:  # noqa: BLE001
+                pass
+            self.shell_tabs.add_minor(
+                MinorTab(
+                    id=f"query-{qid}",
+                    label=str(label)[:28],
+                    kind="query",
+                    payload={"query_id": int(qid), "action_id": action.id},
+                ),
+                major="research",
+                activate=False,
             )
 
-        self.push_screen(
-            ActivityDrawer(
-                project_id=self.project_id,
-                investigation_id=(
-                    self.active.investigation if self.active else None
-                ),
+    def open_history_event(self, event_id: str) -> None:
+        from .artifact_modal import ArtifactModal
+
+        self.push_screen(ArtifactModal(str(event_id), app_dir=self.app_dir))
+
+    def rerun_history_event(self, event_id: str) -> None:
+        try:
+            from ..ops.rerun import rerun_event
+
+            out = rerun_event(
+                str(event_id),
+                refresh=True,
+                client=self.client,
                 app_dir=self.app_dir,
-            ),
-            _opened,
-        )
+            )
+            if out.status == "error":
+                self.notify(out.error or "Rerun failed", severity="error")
+            else:
+                self.notify(f"Reran → {out.event_id}")
+                self.refresh_shell_chrome()
+                if self.shell_tabs.major == "history":
+                    self._show_history_screen()
+        except Exception as exc:  # noqa: BLE001
+            self.notify(str(exc), severity="error")
+
+    def action_show_activity(self) -> None:
+        """Legacy Shift+L drawer — now routes to the History major tab."""
+        self.switch_major_tab("history")
 
     def _open_workspace_drawer(self) -> None:
         # If already open, focus it by pushing a fresh one on top (dismiss old?).

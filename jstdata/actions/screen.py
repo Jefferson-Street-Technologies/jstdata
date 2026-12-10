@@ -9,19 +9,23 @@ from textual.screen import Screen
 from textual.widgets import Input, Label
 
 from ..investigation.bug_report_modal import BugReportPanel
-from ..investigation.shell import PaneBar, ProjectHeader, ResearchSidebar
+from ..investigation.shell import (
+    MajorTabBar,
+    PaneBar,
+    ProjectHeader,
+    ResearchSidebar,
+)
 
 
 class BaseScreen(Screen):
     """Action screen with persistent research shell chrome.
 
-    Layout: project header → (sidebar | pane bar + body) → footer.
-    Subclasses implement :meth:`compose_body`. Drawers/modals stay standalone.
+    Layout: session header → major tabs → pane bar (minor tabs) →
+    (sidebar | body) → footer. Subclasses implement :meth:`compose_body`.
 
-    Pane bar: Home (H) / Search (/) / Commands (:); tabs always on the
-    right with ``+`` (new) and ``×`` (close when 2+). ``T`` opens the tab
-    menu (digits switch, ``N`` new, ``X`` close). ``Q`` / ``w`` number
-    sidebar rows. Esc cancels jump.
+    Major tabs: Data / Research / History (click or Shift+D/R/H).
+    Minor tabs: click or digits 1–9 (cap 9). ``+`` / ``N`` opens a new
+    minor tab in Data/Research. ``Q`` / ``w`` still number sidebar rows.
     """
 
     # Keep the footer minimal — Home / Search live on the pane bar.
@@ -73,7 +77,14 @@ class BaseScreen(Screen):
         width: 100%;
     }
 
-    /* Full-width strip between project header and sidebar|main.
+    #shell-major-tabs {
+        height: 1;
+        min-height: 1;
+        max-height: 1;
+        width: 100%;
+    }
+
+    /* Full-width strip between major tabs and sidebar|main.
        Must stay in normal flow (not dock) — docked Horizontals collapse to height 0. */
     #shell-pane-bar {
         height: 1;
@@ -136,6 +147,7 @@ class BaseScreen(Screen):
     def compose(self) -> ComposeResult:
         if self.SHELL_ENABLED:
             yield ProjectHeader(id="shell-header")
+            yield MajorTabBar(id="shell-major-tabs")
             yield PaneBar(id="shell-pane-bar")
             with Horizontal(id="shell-main"):
                 yield ResearchSidebar(id="shell-sidebar")
@@ -343,6 +355,10 @@ class BaseScreen(Screen):
                 pane.cancel_jump()
         except Exception:  # noqa: BLE001
             pass
+        fn = getattr(self.app, "action_new_minor_tab", None)
+        if callable(fn):
+            fn()
+            return
         fn = getattr(self.app, "action_new_investigation_tab", None)
         if callable(fn):
             fn()
@@ -438,6 +454,22 @@ class BaseScreen(Screen):
             pane = self.query_one("#shell-pane-bar", PaneBar)
         except Exception:  # noqa: BLE001
             pane = None
+        # Shift+T jump menu still consumes digits while armed.
+        if pane is not None and getattr(pane, "_jumping", False):
+            if pane.handle_digit(digit):
+                return
+        try:
+            sidebar = self.query_one("#shell-sidebar", ResearchSidebar)
+        except Exception:  # noqa: BLE001
+            sidebar = None
+        if sidebar is not None and getattr(sidebar, "_jumping", False):
+            sidebar.handle_digit(digit)
+            return
+        # Default: digits 1–9 switch Session minor tabs.
+        pick = getattr(self.app, "select_minor_tab_digit", None)
+        if callable(pick) and pick(digit):
+            return
+        # Fallback for screens without shell tab state.
         if pane is not None and pane.handle_digit(digit):
             return
         sidebar = self._ensure_sidebar_open()
@@ -620,12 +652,27 @@ class BaseScreen(Screen):
 
     def on_pane_bar_tab_selected(self, event: PaneBar.TabSelected) -> None:
         event.stop()
-        fn = getattr(self.app, "switch_investigation_tab", None)
+        # PaneBar chips are Session minor tabs (legacy name: investigation_id).
+        fn = getattr(self.app, "select_minor_tab", None)
         if callable(fn):
             fn(event.investigation_id)
+            return
+        legacy = getattr(self.app, "switch_investigation_tab", None)
+        if callable(legacy):
+            legacy(event.investigation_id)
 
     def on_pane_bar_tab_close(self, event: PaneBar.TabClose) -> None:
         event.stop()
-        fn = getattr(self.app, "close_investigation_tab", None)
+        fn = getattr(self.app, "close_minor_tab", None)
         if callable(fn):
             fn(event.investigation_id)
+            return
+        legacy = getattr(self.app, "close_investigation_tab", None)
+        if callable(legacy):
+            legacy(event.investigation_id)
+
+    def on_major_tab_bar_selected(self, event: MajorTabBar.Selected) -> None:
+        event.stop()
+        fn = getattr(self.app, "switch_major_tab", None)
+        if callable(fn):
+            fn(event.major)
