@@ -120,4 +120,21 @@ def ensure_bootstrap(
         tutorial = load_project_investigation(pid, TUTORIAL_ID, app_dir=app_dir)
 
     ensure_plain_bagel(app_dir=app_dir, force=False)
+
+    # Session foundation: copy projects into sessions/<id>/session.yaml.
+    from .session_store import (
+        migrate_projects_to_sessions,
+        persist_investigation_as_session,
+        session_exists,
+        try_load_session,
+    )
+
+    migrate_projects_to_sessions(app_dir=app_dir)
+    if force_tutorial or not session_exists(TUTORIAL_ID, app_dir=app_dir):
+        persist_investigation_as_session(tutorial, app_dir=app_dir)
+    else:
+        loaded = try_load_session(TUTORIAL_ID, app_dir=app_dir)
+        if loaded is not None:
+            tutorial = loaded.to_investigation()
+
     return tutorial, try_load_active(app_dir=app_dir)

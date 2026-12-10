@@ -1554,9 +1554,30 @@ def ls_cmd(plain: bool) -> None:
         run_investigation_host(client)
         return
 
+    from .investigation.active import try_load_active
+    from .investigation.session_store import list_sessions, load_session
+
+    session_ids = list_sessions()
+    if session_ids:
+        ctx = try_load_active()
+        active_session = ctx.session if ctx else None
+        for sid in session_ids:
+            try:
+                session = load_session(sid)
+                title = session.title
+            except Exception:
+                title = "?"
+            marker = (
+                "*"
+                if sid in {active_session, active_inv, active_project}
+                else " "
+            )
+            click.echo(f"{marker} {sid:<28} {title}")
+        return
+
     ids = list_projects()
     if not ids:
-        click.echo("No projects.")
+        click.echo("No sessions or projects.")
         return
     for pid in ids:
         try:

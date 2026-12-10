@@ -37,6 +37,17 @@ from .project_store import (
     project_exists,
     save_project_investigation,
 )
+from .session import Session
+from .session_store import (
+    create_session,
+    find_session_for_investigation,
+    list_sessions,
+    load_session,
+    persist_investigation_as_session,
+    save_session,
+    session_exists,
+    try_load_session,
+)
 from .store import (
     list_investigations,
     validate_investigation_id,
@@ -76,17 +87,20 @@ def create_investigation(
     open_tui: bool = False,
     project_id: Optional[str] = None,
 ) -> Investigation:
-    """Create a one-investigation project (or add a tab when ``project_id`` set).
+    """Create a Session (and a 1:1 project mirror for legacy tooling).
 
-    Without ``project_id``, creates a new project. When ``investigation_id`` is
-    provided it is used as the project id (1:1, matching legacy migration).
-    When omitted, a ``proj-<unix>`` project is allocated with investigation
-    ``main``. Title defaults to ``Untitled`` for generated ids.
-    ``open_tui`` is ignored here — the CLI launches the host.
+    Without ``project_id``, creates a new Session. When ``investigation_id`` is
+    provided it becomes the session id. Title defaults to ``Untitled`` for
+    generated ids. ``open_tui`` is ignored here — the CLI launches the host.
+
+    Passing ``project_id`` still appends a legacy investigation tab and also
+    materializes a Session for that tab.
     """
     ensure_bootstrap(app_dir=app_dir)
 
     if project_id is not None:
+        from .session_store import allocate_session_id
+
         inv = add_investigation_to_project(
             project_id,
             investigation_id=investigation_id,
@@ -94,35 +108,42 @@ def create_investigation(
             notes=notes,
             app_dir=app_dir,
         )
+        sid = inv.id
+        if session_exists(sid, app_dir=app_dir):
+            sid = allocate_session_id(
+                preferred=f"{project_id}-{inv.id}", app_dir=app_dir
+            )
+        session = Session.from_investigation(
+            inv,
+            session_id=sid,
+            migrated_from={"project": project_id, "investigation": inv.id},
+        )
+        save_session(session, app_dir=app_dir)
         if activate:
             set_active(
                 inv.id,
                 project=project_id,
+                session=session.id,
                 workspace=DEFAULT_WORKSPACE_ID,
                 action=ROOT_ACTION_ID,
                 app_dir=app_dir,
             )
         return inv
 
+    from .project_store import slugify_title
+    from .session_store import allocate_session_id
+
     if investigation_id is None:
         if title is None:
             title = "Untitled"
-        # 1:1 project↔investigation so investigation ids stay globally unique
-        # (active pointer, publish abort checks, clone collisions).
-        from .project_store import allocate_project_id, slugify_title
-
         preferred = slugify_title(title) if title else None
-        pid = allocate_project_id(preferred=preferred, app_dir=app_dir)
-        project, inv = create_project_with_investigation(
-            project_id=pid,
-            title=title,
-            notes=notes,
-            investigation_id=pid,
-            investigation_title=title,
-            app_dir=app_dir,
-        )
+        sid = allocate_session_id(preferred=preferred, app_dir=app_dir)
     else:
         validate_investigation_id(investigation_id)
+        if session_exists(investigation_id, app_dir=app_dir):
+            raise InvestigationError(
+                f"Session {investigation_id!r} already exists."
+            )
         if find_investigation_project(investigation_id, app_dir=app_dir):
             raise InvestigationError(
                 f"Investigation {investigation_id!r} already exists."
@@ -131,19 +152,32 @@ def create_investigation(
             raise InvestigationError(
                 f"Project {investigation_id!r} already exists."
             )
-        project, inv = create_project_with_investigation(
-            project_id=investigation_id,
-            title=title or investigation_id,
+        sid = investigation_id
+
+    session = create_session(
+        sid,
+        title=title or sid,
+        description=notes,
+        app_dir=app_dir,
+    )
+    inv = session.to_investigation()
+    # Mirror 1:1 project for publish/clone paths not yet fully session-aware.
+    if not project_exists(sid, app_dir=app_dir):
+        create_project_with_investigation(
+            project_id=sid,
+            title=title or sid,
             notes=notes,
-            investigation_id=investigation_id,
-            investigation_title=title or investigation_id,
+            investigation_id=sid,
+            investigation_title=title or sid,
             app_dir=app_dir,
         )
+    persist_investigation_as_session(inv, app_dir=app_dir)
 
     if activate:
         set_active(
             inv.id,
-            project=project.id,
+            project=sid,
+            session=sid,
             workspace=DEFAULT_WORKSPACE_ID,
             action=ROOT_ACTION_ID,
             app_dir=app_dir,
@@ -157,9 +191,47 @@ def open_investigation(
     app_dir: Optional[Path] = None,
     activate: bool = True,
     project_id: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> Investigation:
-    """Load an investigation (by id or via ``project_id``) and optionally activate."""
+    """Load a Session (preferred) or legacy investigation; optionally activate."""
     ensure_bootstrap(app_dir=app_dir)
+
+    # Prefer explicit session, then session id == argument, then lineage.
+    sid = session_id
+    if sid is None and session_exists(investigation_id, app_dir=app_dir):
+        sid = investigation_id
+    if sid is None:
+        sid = find_session_for_investigation(
+            investigation_id, app_dir=app_dir
+        )
+
+    if sid is not None:
+        session = load_session(sid, app_dir=app_dir)
+        inv = session.to_investigation()
+        if activate:
+            current = try_load_active(app_dir=app_dir)
+            workspace = DEFAULT_WORKSPACE_ID
+            action = ROOT_ACTION_ID
+            if current and (
+                current.session == sid or current.investigation == inv.id
+            ):
+                workspace = current.workspace
+                action = (
+                    current.action
+                    if current.action in inv.actions
+                    else ROOT_ACTION_ID
+                )
+            set_active(
+                inv.id,
+                project=project_id
+                or (session.migrated_from or {}).get("project")
+                or sid,
+                session=sid,
+                workspace=workspace,
+                action=action,
+                app_dir=app_dir,
+            )
+        return inv
 
     # Allow ``jst open <project-id>``: open the first investigation in the project.
     if project_id is None and project_exists(investigation_id, app_dir=app_dir):
@@ -189,6 +261,9 @@ def open_investigation(
         set_active(
             investigation_id,
             project=project_id,
+            session=find_session_for_investigation(
+                investigation_id, app_dir=app_dir
+            ),
             workspace=workspace,
             action=action,
             app_dir=app_dir,
@@ -201,7 +276,17 @@ def get_investigation(
     *,
     app_dir: Optional[Path] = None,
     project_id: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> Investigation:
+    sid = session_id
+    if sid is None and session_exists(investigation_id, app_dir=app_dir):
+        sid = investigation_id
+    if sid is None:
+        sid = find_session_for_investigation(
+            investigation_id, app_dir=app_dir
+        )
+    if sid is not None:
+        return load_session(sid, app_dir=app_dir).to_investigation()
     if project_id is None:
         project_id = _resolve_project_for_investigation(
             investigation_id, app_dir=app_dir
@@ -217,8 +302,39 @@ def persist_investigation(
     app_dir: Optional[Path] = None,
     project_id: Optional[str] = None,
 ) -> Path:
+    ctx = try_load_active(app_dir=app_dir)
+    sid: Optional[str] = None
+    if ctx and ctx.session and (
+        ctx.investigation == inv.id or ctx.session == inv.id
+    ):
+        sid = ctx.session
+    if sid is None and session_exists(inv.id, app_dir=app_dir):
+        sid = inv.id
+    if sid is None:
+        sid = find_session_for_investigation(inv.id, app_dir=app_dir)
+
+    if sid is not None:
+        path = persist_investigation_as_session(
+            inv, app_dir=app_dir, session_id=sid
+        )
+        # Keep project mirror in sync when present.
+        try:
+            if project_id is None:
+                if ctx and ctx.investigation == inv.id and ctx.project:
+                    project_id = ctx.project
+                else:
+                    project_id = find_investigation_project(
+                        inv.id, app_dir=app_dir
+                    )
+            if project_id and project_exists(project_id, app_dir=app_dir):
+                save_project_investigation(
+                    project_id, inv, app_dir=app_dir
+                )
+        except InvestigationError:
+            pass
+        return path
+
     if project_id is None:
-        ctx = try_load_active(app_dir=app_dir)
         if ctx and ctx.investigation == inv.id and ctx.project:
             project_id = ctx.project
         else:
@@ -329,19 +445,28 @@ def set_active(
     action: int = ROOT_ACTION_ID,
     app_dir: Optional[Path] = None,
     project: Optional[str] = None,
+    session: Optional[str] = None,
 ) -> ActiveContext:
+    if session is None:
+        if session_exists(investigation, app_dir=app_dir):
+            session = investigation
+        else:
+            session = find_session_for_investigation(
+                investigation, app_dir=app_dir
+            )
     if project is None:
         try:
             project = _resolve_project_for_investigation(
                 investigation, app_dir=app_dir
             )
         except InvestigationError:
-            project = None
+            project = session
     ctx = ActiveContext(
         investigation=investigation,
         workspace=workspace,
         action=action,
         project=project,
+        session=session,
     )
     save_active(ctx, app_dir=app_dir)
     return ctx
@@ -557,15 +682,16 @@ def run_query(
 def resume_or_create_investigation(
     *, app_dir: Optional[Path] = None
 ) -> Investigation:
-    """Resume ``.active.yaml``, or create an Untitled project if none."""
+    """Resume ``.active.yaml``, or create an Untitled Session if none."""
     ensure_bootstrap(app_dir=app_dir)
     ctx = try_load_active(app_dir=app_dir)
     if ctx is not None:
         try:
             return open_investigation(
-                ctx.investigation,
+                ctx.session or ctx.investigation,
                 app_dir=app_dir,
                 project_id=ctx.project,
+                session_id=ctx.session,
             )
         except InvestigationError:
             pass
@@ -575,20 +701,35 @@ def resume_or_create_investigation(
 def require_active_investigation(
     *, app_dir: Optional[Path] = None
 ) -> tuple[Investigation, ActiveContext]:
-    """Load the investigation named by ``.active.yaml``."""
+    """Load the Session/investigation named by ``.active.yaml``."""
     ensure_bootstrap(app_dir=app_dir)
     ctx = get_active(app_dir=app_dir)
     inv = get_investigation(
-        ctx.investigation, app_dir=app_dir, project_id=ctx.project
+        ctx.investigation,
+        app_dir=app_dir,
+        project_id=ctx.project,
+        session_id=ctx.session,
     )
+    dirty = False
+    if ctx.session is None:
+        sid = find_session_for_investigation(
+            ctx.investigation, app_dir=app_dir
+        )
+        if sid:
+            ctx.session = sid
+            dirty = True
     if ctx.project is None:
         try:
             ctx.project = _resolve_project_for_investigation(
                 ctx.investigation, app_dir=app_dir
             )
-            save_active(ctx, app_dir=app_dir)
+            dirty = True
         except InvestigationError:
-            pass
+            if ctx.session:
+                ctx.project = ctx.session
+                dirty = True
+    if dirty:
+        save_active(ctx, app_dir=app_dir)
     return inv, ctx
 
 
