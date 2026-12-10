@@ -65,7 +65,20 @@ _SCREENS = {
         '"Enter" or "p" plots this series. "m"/"e" open the parent metric or entity.'
     ),
     "TableScreen": (
-        'Press "r" to load values. "Enter" on a cell opens the entity or metric.'
+        'Press "r" to load values. Mixed frequency or units hard-block the table. '
+        '"Enter" on a cell opens the entity or metric.'
+    ),
+    "NotesScreen": (
+        'Press "n" for a new note. Cites are series/time filters, not value snapshots. '
+        '"Enter" edits the highlighted note.'
+    ),
+    "DataHubScreen": (
+        'Press "/" to search entities, metrics, or releases. "e"/"m"/"l" scope the '
+        'same search; "n" opens a new Data tab from it.'
+    ),
+    "HistoryScreen": (
+        'Press "u" to undo the last Session save (one level). "a" filters actors; '
+        '"r" reruns a data request.'
     ),
     "ReleaseScreen": (
         'Press "r" to load this release\'s details.'

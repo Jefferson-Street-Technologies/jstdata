@@ -769,7 +769,7 @@ class InvestigationHost(App):
         Binding("escape", "back", "Back"),
         Binding("question_mark", "show_shortcuts_hint", "Shortcuts", key_display="?"),
         Binding(":", "command_palette", "Command", key_display=":"),
-        # Pane bar Home chip still calls go_home; Shift+H is History major tab.
+        # ``g`` opens investigation Home; Shift+H is the History major tab.
         Binding("g", "go_home", "Home", key_display="g"),
         Binding(
             "D",
@@ -810,6 +810,7 @@ class InvestigationHost(App):
         Binding("slash", "universal_search", "Search", show=False),
         Binding("F", "feedback_prompt", "Feedback", key_display="F"),
         Binding("exclamation_mark", "bug_report", "Bug report", key_display="!"),
+        Binding("A", "open_assistant", "Assistant", key_display="A"),
         Binding("s", "save_active_query", "Save query", show=False),
         # Shift+X removes the open query/resource (lowercase x = chart toggle).
         Binding("X", "remove_active_sidebar_target", "Remove tile", show=False),
@@ -2204,7 +2205,14 @@ class InvestigationHost(App):
             self._hydrate_missing_labels(missing_typed)
 
     def action_universal_search(self) -> None:
-        """Open universal search (global context)."""
+        """Open universal search (``/``).
+
+        On the Data major tab, inspecting entity/metric/release opens a Data
+        minor tab (same as Data hub e/m/l). Elsewhere, inspect opens a view.
+        """
+        if self.shell_tabs.major == "data":
+            self._open_universal_search_for_data(resource="all")
+            return
         self._open_universal_search(context="global")
 
     def _open_universal_search(
@@ -2766,6 +2774,10 @@ class InvestigationHost(App):
             self._cmd_feedback(str(parsed.options.get("message") or ""))
         elif parsed.name == "activity":
             self.action_show_activity()
+        elif parsed.name == "assistant":
+            self.open_assistant()
+        elif parsed.name == "undo":
+            self.undo_last_session_change()
 
     def _feedback_diagnostics(self) -> dict:
         from ..ops import feedback as fb
@@ -3594,6 +3606,9 @@ class InvestigationHost(App):
     def action_major_history(self) -> None:
         self.switch_major_tab("history")
 
+    def action_open_assistant(self) -> None:
+        self.open_assistant()
+
     def switch_major_tab(self, major: str) -> None:
         """Switch Data / Research / History and show the matching surface."""
         from .shell import MajorTab
@@ -3683,17 +3698,44 @@ class InvestigationHost(App):
 
     def open_research_table_tab(self) -> None:
         """Open/focus the sticky analytical Table minor tab."""
+        from .session_store import save_session
         from .shell import MinorTab
 
         self.shell_tabs.major = "research"
         tab = self.shell_tabs.ensure_research_table()
         self.shell_tabs.select_minor(tab.id, major="research")
+        config_id = "research-table"
+        session = self._load_active_session()
+        if session is not None:
+            session.ensure_cross_section_table(
+                config_id=config_id, sort_by="value"
+            )
+            # Refresh metric/entity from live workspace.
+            cfg = session.analytical_configs[config_id]
+            cfg.metric = list(self.workspace.metric)
+            cfg.entity = list(self.workspace.entity)
+            cfg.series = list(self.workspace.series)
+            cfg.frequency = self.workspace.frequency
+            save_session(session, app_dir=self.app_dir)
         self.open_child_view(
             "table",
-            args={"sort_by": "value"},
+            args={"sort_by": "value", "config_id": config_id},
             description="Table",
         )
         self.refresh_shell_chrome()
+
+    def analytical_config_for_table(self, config_id: str | None):
+        """Return Session AnalyticalConfig for the Research table (or None)."""
+        session = self._load_active_session()
+        if session is None:
+            return None
+        cid = config_id or "research-table"
+        existing = session.analytical_configs.get(cid)
+        if existing is not None:
+            return existing
+        return session.ensure_cross_section_table(
+            config_id=cid, sort_by="value"
+        )
 
     def open_research_query_tab(self) -> None:
         """Open a draft query chart workbench as a Research minor tab."""
@@ -3719,15 +3761,75 @@ class InvestigationHost(App):
         self.refresh_shell_chrome()
 
     def open_data_new_tab(self, *, kind: str | None = None) -> None:
-        from .data_hub import DataNewTabModal
+        """Open Data resource search via universal ``/`` search.
+
+        Inspecting a hit opens it as a Data minor tab (entity/metric/release).
+        """
+        resource = kind if kind in {"entity", "metric", "release", "all"} else "all"
+        self._open_universal_search_for_data(resource=resource)
+
+    def _open_universal_search_for_data(self, *, resource: str = "all") -> None:
+        from .universal_search import UniversalSearchModal
 
         def _done(result: object | None) -> None:
-            if not result or not isinstance(result, tuple) or len(result) != 3:
+            if not result or not isinstance(result, dict):
                 return
-            data_kind, resource_id, label = result
-            self._open_data_resource(str(data_kind), str(resource_id), str(label))
+            action = result.get("action")
+            if action == "inspect":
+                rtype = str(result.get("type") or "")
+                rid = str(result.get("id") or "")
+                label = result.get("label")
+                if rtype in {"entity", "metric", "release"} and rid:
+                    self._open_data_resource(
+                        rtype, rid, str(label or rid)
+                    )
+                    return
+                # Fallback for series/taxonomy etc.
+                self.open_resource_view(
+                    rtype, rid, label=label if isinstance(label, str) else None
+                )
+            elif action == "collect":
+                self._collect_resource(
+                    str(result.get("type")), str(result.get("id"))
+                )
+            elif action == "add_to_query":
+                rid = str(result.get("id"))
+                label = result.get("label")
+                if label:
+                    self.remember_label(rid, str(label))
+                self._add_resource_to_active_query(
+                    str(result.get("type")), rid
+                )
 
-        self.push_screen(DataNewTabModal(self.client, kind=kind), _done)
+        selected_entities: list[str] = []
+        selected_metrics: list[str] = []
+        if self.investigation is not None and self.active is not None:
+            try:
+                action = self.investigation.get_action(self.active.action)
+                if action.type == "query":
+                    qid = action.args.get("query_id")
+                    if qid is not None:
+                        aq = self.investigation.get_query(int(qid))
+                        selected_entities = list(aq.entity)
+                        selected_metrics = list(aq.metric)
+            except Exception:  # noqa: BLE001
+                pass
+
+        self.push_screen(
+            UniversalSearchModal(
+                self.client,
+                context="data",
+                resource=resource,
+                app_dir=self.app_dir,
+                project_id=self.project_id,
+                investigation_id=(
+                    self.active.investigation if self.active else None
+                ),
+                selected_entities=selected_entities,
+                selected_metrics=selected_metrics,
+            ),
+            _done,
+        )
 
     def _open_data_resource(
         self, kind: str, resource_id: str, label: str
@@ -3968,38 +4070,46 @@ class InvestigationHost(App):
         self.call_later(self.refresh_shell_chrome)
 
     def create_session_note(self) -> None:
+        from ..ops.result import OperationError
+        from ..ops.session_ops import note_add
         from .notes_screen import NoteEditModal
-        from .session_store import save_session
         from .shell import MinorTab
 
         def _done(note: object | None) -> None:
             if note is None:
                 return
-            session = self._load_active_session()
-            if session is None:
-                self.notify("No Session loaded for notes", severity="error")
-                return
             from .session import Note as SessionNote
 
             assert isinstance(note, SessionNote)
-            note_id = session.next_note_id()
-            saved = SessionNote(
-                id=note_id,
-                title=note.title,
-                text=note.text,
-                query_id=note.query_id,
-                series=list(note.series),
-                from_=note.from_,
-                to=note.to,
-                source=note.source,
-            )
-            session.notes[note_id] = saved
-            save_session(session, app_dir=self.app_dir)
+            try:
+                result = note_add(
+                    title=note.title,
+                    text=note.text,
+                    series=list(note.series),
+                    from_=note.from_,
+                    to=note.to,
+                    citations=list(note.citations),
+                    query_id=note.query_id,
+                    source=note.source,
+                    investigation=self._session_id()
+                    or (
+                        self.investigation.id if self.investigation else None
+                    ),
+                    app_dir=self.app_dir,
+                )
+            except OperationError as exc:
+                self.notify(str(exc), severity="error")
+                return
+            if result.status == "error":
+                self.notify(result.error or "note.add failed", severity="error")
+                return
+            note_id = (result.data or {}).get("note_id", "?")
+            title = note.title or note_id
             self.shell_tabs.major = "research"
             self.shell_tabs.add_minor(
                 MinorTab(
                     id=f"note:{note_id}",
-                    label=(saved.title or note_id)[:28],
+                    label=str(title)[:28],
                     kind="note",
                     payload={"note_id": note_id},
                 ),
@@ -4012,8 +4122,9 @@ class InvestigationHost(App):
         self.push_screen(NoteEditModal(), _done)
 
     def edit_session_note(self, note_id: str) -> None:
+        from ..ops.result import OperationError
+        from ..ops.session_ops import note_edit
         from .notes_screen import NoteEditModal
-        from .session_store import save_session
 
         session = self._load_active_session()
         if session is None or note_id not in session.notes:
@@ -4027,24 +4138,78 @@ class InvestigationHost(App):
             from .session import Note as SessionNote
 
             assert isinstance(note, SessionNote)
-            session2 = self._load_active_session()
-            if session2 is None:
+            try:
+                result = note_edit(
+                    note_id,
+                    title=note.title,
+                    text=note.text,
+                    series=list(note.series),
+                    from_=note.from_,
+                    to=note.to,
+                    citations=list(note.citations),
+                    query_id=existing.query_id,
+                    source=existing.source,
+                    investigation=self._session_id()
+                    or (
+                        self.investigation.id if self.investigation else None
+                    ),
+                    app_dir=self.app_dir,
+                )
+            except OperationError as exc:
+                self.notify(str(exc), severity="error")
                 return
-            session2.notes[note_id] = SessionNote(
-                id=note_id,
-                title=note.title,
-                text=note.text,
-                query_id=existing.query_id,
-                series=list(existing.series),
-                from_=existing.from_,
-                to=existing.to,
-                source=existing.source,
-            )
-            save_session(session2, app_dir=self.app_dir)
+            if result.status == "error":
+                self.notify(
+                    result.error or "note.edit failed", severity="error"
+                )
+                return
             self.notify(f"Note {note_id} updated")
             self._show_notes_screen()
 
         self.push_screen(NoteEditModal(existing), _done)
+
+    def undo_last_session_change(self) -> None:
+        """One-level Session YAML undo (History ``u`` / ``:undo``)."""
+        from ..ops.result import OperationError
+        from ..ops.session_ops import session_undo
+
+        try:
+            result = session_undo(
+                investigation=self._session_id()
+                or (self.investigation.id if self.investigation else None),
+                app_dir=self.app_dir,
+            )
+        except OperationError as exc:
+            self.notify(str(exc), severity="warning")
+            return
+        if result.status == "error":
+            self.notify(result.error or "undo failed", severity="error")
+            return
+        # Reload live Investigation adapter from restored Session.
+        sid = self._session_id() or (
+            self.investigation.id if self.investigation else None
+        )
+        if sid:
+            from .session_store import try_load_session
+
+            session = try_load_session(sid, app_dir=self.app_dir)
+            if session is not None and self.investigation is not None:
+                restored = session.to_investigation()
+                self.investigation.workspace = restored.workspace
+                self.investigation.queries = restored.queries
+                self.investigation.actions = restored.actions
+        self.notify("Session restored from previous save (one-level undo)")
+        self.refresh_shell_chrome()
+        if self.shell_tabs.major == "history":
+            self.switch_major_tab("history")
+        elif self.shell_tabs.major == "research":
+            self._show_notes_screen()
+
+    def open_assistant(self) -> None:
+        """Milestone 6 stub — entry point without local inference."""
+        from .assistant_screen import AssistantModal
+
+        self.push_screen(AssistantModal())
 
     def open_history_event(self, event_id: str) -> None:
         from .artifact_modal import ArtifactModal

@@ -96,6 +96,16 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "Open the Research activity trail for this project/investigation",
         usage="activity",
     ),
+    CommandSpec(
+        "assistant",
+        "Open the native assistant (stub until local inference ships)",
+        usage="assistant",
+    ),
+    CommandSpec(
+        "undo",
+        "Restore the Session from the previous save (one-level)",
+        usage="undo",
+    ),
 )
 
 _TAB_SUBCOMMANDS = (

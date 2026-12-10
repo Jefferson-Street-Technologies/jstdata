@@ -21,6 +21,7 @@ _KIND_BASE: tuple[tuple[str, str], ...] = (
     ("all", "everything"),
     ("entity", "entity"),
     ("metric", "metric"),
+    ("release", "release"),
 )
 
 # Shown only when the open query has entities / metrics to scope against.
@@ -75,6 +76,7 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
         Binding("3", "kind_3", "Kind 3", show=False),
         Binding("4", "kind_4", "Kind 4", show=False),
         Binding("5", "kind_5", "Kind 5", show=False),
+        Binding("6", "kind_6", "Kind 6", show=False),
     ]
 
     CSS = """
@@ -232,6 +234,7 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
                 "kind_3",
                 "kind_4",
                 "kind_5",
+                "kind_6",
                 "collect",
                 "inspect",
             }:
@@ -404,12 +407,13 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
                     if rid:
                         hits.append(_Hit("entity", rid, label_text))
             else:
-                if len(query) < 1:
+                # Empty query: only release lists recent filings; others need text.
+                if len(query) < 1 and self.resource != "release":
                     self._set_hits([])
                     status.update("")
                     return
                 kinds = (
-                    ["entity", "metric"]
+                    ["entity", "metric", "release"]
                     if self.resource == "all"
                     else [self.resource]
                 )
@@ -424,6 +428,11 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
                                 investigation=self.investigation_id,
                                 app_dir=self.app_dir,
                             )
+                            rows = (
+                                result.data
+                                if isinstance(result.data, list)
+                                else []
+                            )
                         elif kind == "metric":
                             result = disc.search_metrics(
                                 self.client,
@@ -433,12 +442,35 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
                                 investigation=self.investigation_id,
                                 app_dir=self.app_dir,
                             )
+                            rows = (
+                                result.data
+                                if isinstance(result.data, list)
+                                else []
+                            )
+                        elif kind == "release":
+                            # No dedicated release search API — list recent
+                            # and filter client-side (same as former Data picker).
+                            rows = self.client.list_releases(limit=40)
+                            q = query.lower()
+                            filtered = []
+                            for row in rows:
+                                rid, label_text = self._row_label(row)
+                                if not rid:
+                                    continue
+                                hay = f"{label_text} {rid}".lower()
+                                if q and q not in hay:
+                                    continue
+                                filtered.append(
+                                    {"id": rid, "label": label_text}
+                                )
+                            rows = filtered[:20]
                         else:
                             continue
                     except Exception:  # noqa: BLE001
                         continue
-                    rows = result.data if isinstance(result.data, list) else []
-                    for row in rows[:15]:
+                    if kind != "release":
+                        rows = rows[:15]
+                    for row in rows:
                         rid, label_text = self._row_label(row)
                         if rid:
                             hits.append(_Hit(kind, rid, label_text))
@@ -596,3 +628,6 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
 
     def action_kind_5(self) -> None:
         self._kind_by_index(5)
+
+    def action_kind_6(self) -> None:
+        self._kind_by_index(6)

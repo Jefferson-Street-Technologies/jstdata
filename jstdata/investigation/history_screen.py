@@ -28,6 +28,7 @@ class HistoryScreen(BaseScreen):
         Binding("enter", "open_event", "Inspect", show=False),
         Binding("space", "toggle_expand", "Expand", show=False),
         Binding("r", "rerun_event", "Rerun", show=False),
+        Binding("u", "undo_session", "Undo", show=False),
         Binding("a", "cycle_actor", "Filter actor", show=False),
         Binding("j", "cursor_down", "Down", show=False),
         Binding("k", "cursor_up", "Up", show=False),
@@ -40,6 +41,7 @@ class HistoryScreen(BaseScreen):
         "[bold]Space[/bold] expand",
         "[bold]Enter[/bold] details",
         "[bold]r[/bold] rerun",
+        "[bold]u[/bold] undo",
         "[bold]Esc[/bold] Back",
     )
 
@@ -239,3 +241,11 @@ class HistoryScreen(BaseScreen):
         rerun = getattr(self.app, "rerun_history_event", None)
         if callable(rerun):
             rerun(card.event_id)
+
+    def action_undo_session(self) -> None:
+        undo = getattr(self.app, "undo_last_session_change", None)
+        if callable(undo):
+            undo()
+            self._reload()
+            return
+        self.notify("Host cannot undo Session changes", severity="warning")

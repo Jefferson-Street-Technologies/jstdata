@@ -94,6 +94,20 @@ def ensure_plain_bagel(
     return load_project_investigation(pid, PLAIN_BAGEL_ID, app_dir=app_dir)
 
 
+# Process-local gate: bare `jst` calls ensure_bootstrap from resume, host
+# launch, and on_mount. Re-running full migration three times dominated boot.
+_BOOTSTRAP_DONE: set[str] = set()
+_BOOTSTRAP_CACHE: dict[str, tuple[Investigation, Optional[ActiveContext]]] = {}
+
+
+def _bootstrap_key(app_dir: Optional[Path]) -> str:
+    if app_dir is None:
+        from ..client import APP_DIR
+
+        return str(APP_DIR.resolve())
+    return str(Path(app_dir).resolve())
+
+
 def ensure_bootstrap(
     *,
     app_dir: Optional[Path] = None,
@@ -104,6 +118,13 @@ def ensure_bootstrap(
     Writes ``tutorial`` and ``plain-bagel`` projects when missing.
     ``force_tutorial`` rewrites the tutorial from the bundle.
     """
+    key = _bootstrap_key(app_dir)
+    if not force_tutorial and key in _BOOTSTRAP_DONE:
+        cached = _BOOTSTRAP_CACHE.get(key)
+        if cached is not None:
+            tutorial, _ = cached
+            return tutorial, try_load_active(app_dir=app_dir)
+
     if app_dir is not None:
         app_dir.mkdir(parents=True, exist_ok=True)
 
@@ -137,4 +158,7 @@ def ensure_bootstrap(
         if loaded is not None:
             tutorial = loaded.to_investigation()
 
-    return tutorial, try_load_active(app_dir=app_dir)
+    active = try_load_active(app_dir=app_dir)
+    _BOOTSTRAP_DONE.add(key)
+    _BOOTSTRAP_CACHE[key] = (tutorial, active)
+    return tutorial, active

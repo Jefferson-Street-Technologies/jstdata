@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
+from .analytical import AnalyticalConfig, ObservationCite
 from .model import (
     Action,
     Investigation,
@@ -120,7 +121,11 @@ class InvestigationDocument:
 
 @dataclass
 class Note:
-    """Independently addressable unit of understanding within a Session."""
+    """Independently addressable unit of understanding within a Session.
+
+    Observation cites reference series/time filters (and optional metric/
+    entity). They are not frozen value snapshots.
+    """
 
     id: str
     text: str = ""
@@ -129,7 +134,22 @@ class Note:
     series: list[str] = field(default_factory=list)
     from_: Optional[str] = None
     to: Optional[str] = None
+    citations: list[ObservationCite] = field(default_factory=list)
     source: Optional[str] = None  # e.g. "remark" when migrated
+
+    def observation_cites(self) -> list[ObservationCite]:
+        """Legacy single cite fields plus explicit ``citations``."""
+        out = list(self.citations)
+        if self.series or self.from_ or self.to:
+            out.insert(
+                0,
+                ObservationCite(
+                    series=list(self.series),
+                    from_=self.from_,
+                    to=self.to,
+                ),
+            )
+        return out
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {"id": self.id}
@@ -144,6 +164,8 @@ class Note:
             data["from"] = self.from_
         if self.to is not None:
             data["to"] = self.to
+        if self.citations:
+            data["citations"] = [c.to_dict() for c in self.citations]
         if self.source is not None:
             data["source"] = self.source
         return data
@@ -196,6 +218,13 @@ class Note:
                 raise InvestigationError(
                     f"{label} '{field_name}' must be a string."
                 )
+        raw_cites = data.get("citations") or []
+        if not isinstance(raw_cites, list):
+            raise InvestigationError(f"{label} citations must be a list.")
+        citations = [
+            ObservationCite.from_dict(item, label=f"{label} citation {n}")
+            for n, item in enumerate(raw_cites, start=1)
+        ]
         source = data.get("source")
         if source is not None and not isinstance(source, str):
             raise InvestigationError(f"{label} source must be a string.")
@@ -207,6 +236,7 @@ class Note:
             series=series,
             from_=start,
             to=end,
+            citations=citations,
             source=source,
         )
 
@@ -223,6 +253,9 @@ class Session:
     workspace: Workspace = field(default_factory=Workspace)
     queries: dict[int, Query] = field(default_factory=dict)
     notes: dict[str, Note] = field(default_factory=dict)
+    analytical_configs: dict[str, AnalyticalConfig] = field(
+        default_factory=dict
+    )
     investigation: InvestigationDocument = field(
         default_factory=InvestigationDocument
     )
@@ -258,12 +291,44 @@ class Session:
                     f"Note id mismatch: keyed as {nid}, object id {note.id}."
                 )
             validate_note_id(nid)
+        for cid, cfg in self.analytical_configs.items():
+            if cfg.id != cid:
+                raise InvestigationError(
+                    f"AnalyticalConfig id mismatch: keyed as {cid}, "
+                    f"object id {cfg.id}."
+                )
+            cfg.validate()
 
     def next_note_id(self) -> str:
         n = 1
         while f"n-{n}" in self.notes:
             n += 1
         return f"n-{n}"
+
+    def next_analytical_config_id(self) -> str:
+        n = 1
+        while f"ac-{n}" in self.analytical_configs:
+            n += 1
+        return f"ac-{n}"
+
+    def ensure_cross_section_table(
+        self,
+        *,
+        config_id: str = "research-table",
+        sort_by: Optional[str] = "value",
+    ) -> AnalyticalConfig:
+        existing = self.analytical_configs.get(config_id)
+        if existing is not None:
+            return existing
+        cfg = AnalyticalConfig.from_workspace(
+            config_id,
+            self.workspace,
+            kind="cross_section",
+            name="Table",
+            sort_by=sort_by,
+        )
+        self.analytical_configs[config_id] = cfg
+        return cfg
 
     def to_investigation(self) -> Investigation:
         """Adapter for host / ops that still consume Investigation."""
@@ -398,6 +463,10 @@ class Session:
         data["notes"] = [
             self.notes[k].to_dict() for k in sorted(self.notes)
         ]
+        data["analytical_configs"] = [
+            self.analytical_configs[k].to_dict()
+            for k in sorted(self.analytical_configs)
+        ]
         data["investigation"] = self.investigation.to_dict()
         data["actions"] = [
             self.actions[k].to_dict() for k in sorted(self.actions)
@@ -477,6 +546,22 @@ class Session:
                 raise InvestigationError(f"Duplicate note id {note.id!r}.")
             notes[note.id] = note
 
+        raw_configs = data.get("analytical_configs", [])
+        if raw_configs is None:
+            raw_configs = []
+        if not isinstance(raw_configs, list):
+            raise InvestigationError(
+                "Session analytical_configs must be a list."
+            )
+        analytical_configs: dict[str, AnalyticalConfig] = {}
+        for n, item in enumerate(raw_configs, start=1):
+            cfg = AnalyticalConfig.from_dict(item)
+            if cfg.id in analytical_configs:
+                raise InvestigationError(
+                    f"Duplicate analytical config id {cfg.id!r}."
+                )
+            analytical_configs[cfg.id] = cfg
+
         investigation = InvestigationDocument.from_dict(
             data.get("investigation")
         )
@@ -502,6 +587,7 @@ class Session:
             workspace=workspace,
             queries=queries,
             notes=notes,
+            analytical_configs=analytical_configs,
             investigation=investigation,
             actions=actions,
             created_at=created_at,

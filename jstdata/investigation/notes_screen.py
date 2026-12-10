@@ -1,4 +1,4 @@
-"""Research Notes — remark-like Session notes (thin Milestone 4)."""
+"""Research Notes — remark-like Session notes with observation cites."""
 
 from __future__ import annotations
 
@@ -12,12 +12,43 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Label, ListItem, ListView, Static, TextArea
 
 from ..actions.screen import BaseScreen
+from .analytical import ObservationCite
 from .session import Note
 from .ui_primitives import ActionButton
 
 
+def _cite_summary(note: Note) -> str:
+    cites = note.observation_cites()
+    if not cites:
+        return ""
+    parts: list[str] = []
+    for cite in cites[:2]:
+        bits: list[str] = []
+        if cite.series:
+            bits.append(",".join(cite.series[:2]))
+        if cite.metric:
+            bits.append(f"m:{cite.metric}")
+        if cite.entity:
+            bits.append(f"e:{cite.entity}")
+        if cite.from_ or cite.to:
+            bits.append(f"{cite.from_ or '…'}→{cite.to or '…'}")
+        if bits:
+            parts.append(" ".join(bits))
+    extra = f" +{len(cites) - 2}" if len(cites) > 2 else ""
+    return ("cite: " + " · ".join(parts) + extra) if parts else ""
+
+
+def _parse_series_field(raw: str) -> list[str]:
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if "," in text:
+        return [p.strip() for p in text.split(",") if p.strip()]
+    return [p.strip() for p in text.split() if p.strip()]
+
+
 class NoteEditModal(ModalScreen[Optional[Note]]):
-    """Create or edit a Session Note."""
+    """Create or edit a Session Note (optional observation cite filters)."""
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=False),
@@ -32,7 +63,7 @@ class NoteEditModal(ModalScreen[Optional[Note]]):
     #note-edit-box {
         width: 72;
         height: auto;
-        max-height: 24;
+        max-height: 28;
         border: thick #4ade80;
         background: #111111;
         padding: 1 2;
@@ -44,7 +75,14 @@ class NoteEditModal(ModalScreen[Optional[Note]]):
         border: tall #333;
     }
     #note-edit-body {
-        height: 8;
+        height: 7;
+        margin-bottom: 1;
+        background: #0a0a0a;
+        border: tall #333;
+    }
+    #note-edit-series,
+    #note-edit-from,
+    #note-edit-to {
         margin-bottom: 1;
         background: #0a0a0a;
         border: tall #333;
@@ -57,6 +95,13 @@ class NoteEditModal(ModalScreen[Optional[Note]]):
         self._note = note
 
     def compose(self) -> ComposeResult:
+        series_value = ""
+        from_value = ""
+        to_value = ""
+        if self._note is not None:
+            series_value = " ".join(self._note.series)
+            from_value = self._note.from_ or ""
+            to_value = self._note.to or ""
         with Vertical(id="note-edit-box"):
             yield Label(
                 "Edit note" if self._note else "New note",
@@ -71,7 +116,25 @@ class NoteEditModal(ModalScreen[Optional[Note]]):
                 (self._note.text if self._note else ""),
                 id="note-edit-body",
             )
-            yield Label("Ctrl+S save · Esc cancel", id="note-edit-hint")
+            yield Input(
+                value=series_value,
+                placeholder="Cite series ids (space/comma separated)",
+                id="note-edit-series",
+            )
+            yield Input(
+                value=from_value,
+                placeholder="Cite from (YYYY-MM-DD, optional)",
+                id="note-edit-from",
+            )
+            yield Input(
+                value=to_value,
+                placeholder="Cite to (YYYY-MM-DD, optional)",
+                id="note-edit-to",
+            )
+            yield Label(
+                "Ctrl+S save · Esc cancel · cites are filters, not snapshots",
+                id="note-edit-hint",
+            )
 
     def on_mount(self) -> None:
         self.query_one("#note-edit-body", TextArea).focus()
@@ -85,17 +148,34 @@ class NoteEditModal(ModalScreen[Optional[Note]]):
         if not text:
             self.notify("Note needs text", severity="warning")
             return
+        series = _parse_series_field(
+            self.query_one("#note-edit-series", Input).value
+        )
+        start = self.query_one("#note-edit-from", Input).value.strip() or None
+        end = self.query_one("#note-edit-to", Input).value.strip() or None
+        citations: list[ObservationCite] = []
+        if self._note is not None:
+            citations = list(self._note.citations)
         if self._note is None:
-            note = Note(id="pending", title=title, text=text)
+            note = Note(
+                id="pending",
+                title=title,
+                text=text,
+                series=series,
+                from_=start,
+                to=end,
+                citations=citations,
+            )
         else:
             note = Note(
                 id=self._note.id,
                 title=title,
                 text=text,
                 query_id=self._note.query_id,
-                series=list(self._note.series),
-                from_=self._note.from_,
-                to=self._note.to,
+                series=series,
+                from_=start,
+                to=end,
+                citations=citations,
                 source=self._note.source,
             )
         self.dismiss(note)
@@ -173,10 +253,14 @@ class NotesScreen(BaseScreen):
             preview = (note.text or "").strip().replace("\n", " ")
             if len(preview) > 72:
                 preview = preview[:71] + "…"
+            cite = _cite_summary(note)
+            second = preview or "(empty)"
+            if cite:
+                second = f"{cite}\n{second}"
             listing.append(
                 ListItem(
                     Label(
-                        f"[bold]{title}[/]\n[dim]{preview or '(empty)'}[/]",
+                        f"[bold]{title}[/]\n[dim]{second}[/]",
                         markup=True,
                     )
                 )

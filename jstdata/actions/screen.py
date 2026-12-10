@@ -28,7 +28,7 @@ class BaseScreen(Screen):
     minor tab in Data/Research. ``Q`` / ``w`` still number sidebar rows.
     """
 
-    # Keep the footer minimal — Home / Search live on the pane bar.
+    # Keep the footer minimal — Commands chip on the pane bar; Search is ``/``.
     FOOTER_SHOW_HOME: bool = False
     FOOTER_CHROME: tuple[str, ...] = (
         "[bold]/[/bold] Search",
@@ -39,7 +39,6 @@ class BaseScreen(Screen):
     # Shell-level bindings (host also owns some; these help when focus is here).
     BINDINGS = [
         Binding("slash", "shell_search", "Search", show=False),
-        Binding("H", "shell_home", "Home", show=False),
         Binding("F", "shell_feedback", "Feedback", show=False),
         Binding("N", "shell_new_tab", "New tab", show=False),
         Binding("T", "shell_tab_jump", "Jump tabs", show=False),
@@ -633,14 +632,6 @@ class BaseScreen(Screen):
         fn = getattr(self.app, "query_compose_remove_resource", None)
         if callable(fn):
             fn(event.kind, event.resource_id, event.query_id)
-
-    def on_pane_bar_home(self, event: PaneBar.Home) -> None:
-        event.stop()
-        self.action_shell_home()
-
-    def on_pane_bar_search(self, event: PaneBar.Search) -> None:
-        event.stop()
-        self.action_shell_search()
 
     def on_pane_bar_commands(self, event: PaneBar.Commands) -> None:
         event.stop()

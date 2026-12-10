@@ -481,20 +481,14 @@ class TabBar(Horizontal):
 
 
 class PaneBar(Static):
-    """Chrome strip: button chips left, always-on tabs + ``+`` right.
+    """Chrome strip: Commands chip left, always-on tabs + ``+`` right.
 
-    Left: Home / Search / Commands. Tabs always paint (even one). Each tab
-    gets a close ``×`` when there are 2+ tabs. Trailing ``+`` opens a new
-    tab. Shift+T enters a tab menu (numbers / N / X).
+    Left: Commands (``:``). Search is ``/`` (not a chip). Tabs always paint
+    (even one). Each tab gets a close ``×`` when there are 2+ tabs. Trailing
+    ``+`` opens a new tab. Shift+T enters a tab menu (numbers / N / X).
 
     Painted as a Static — docked/top Horizontals clip to height 0.
     """
-
-    class Home(Message):
-        pass
-
-    class Search(Message):
-        pass
 
     class Commands(Message):
         pass
@@ -512,8 +506,6 @@ class PaneBar(Static):
             self.investigation_id = investigation_id
             super().__init__()
 
-    _HIT_HOME = "home"
-    _HIT_SEARCH = "search"
     _HIT_COMMANDS = "commands"
     _HIT_TAB = "tab"
     _HIT_CLOSE = "close"
@@ -622,16 +614,9 @@ class PaneBar(Static):
             col += n
             parts.append(" " * n)
 
-        # Left action chips — look like buttons, not header text.
-        for plain_label, key, kind in (
-            ("Home", "H", self._HIT_HOME),
-            ("Search", "/", self._HIT_SEARCH),
-            ("Commands", ":", self._HIT_COMMANDS),
-        ):
-            if parts:
-                gap(1)
-            body, shown = self._chip(f"{plain_label} {key}", key=key)
-            emit(body, shown, kind)
+        # Left action chip — Commands only (Search is ``/``).
+        body, shown = self._chip("Commands :", key=":")
+        emit(body, shown, self._HIT_COMMANDS)
 
         gap(3)
 
@@ -695,11 +680,7 @@ class PaneBar(Static):
         for start, end, action, inv in self._hits:
             if not (start <= local_x < end):
                 continue
-            if action == self._HIT_HOME:
-                self.post_message(self.Home())
-            elif action == self._HIT_SEARCH:
-                self.post_message(self.Search())
-            elif action == self._HIT_COMMANDS:
+            if action == self._HIT_COMMANDS:
                 self.post_message(self.Commands())
             elif action == self._HIT_NEW:
                 if self._jumping:

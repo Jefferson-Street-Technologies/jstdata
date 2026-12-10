@@ -333,6 +333,24 @@ def _success_body(
             None,
             [],
         )
+    if op == "note.add":
+        return _note_body("Added note", inputs, artifact_data)
+    if op == "note.edit":
+        return _note_body("Edited note", inputs, artifact_data)
+    if op == "session.undo":
+        return (
+            "mutate",
+            "Undid Session change",
+            _lines_nonempty(
+                [
+                    f"Session {inputs.get('session_id')}"
+                    if inputs.get("session_id")
+                    else None
+                ]
+            ),
+            None,
+            [],
+        )
     if op == "workspace.add":
         return (
             "mutate",
@@ -514,6 +532,31 @@ def _remark_add_body(
     if cites:
         stats = f"{len(cites)} supporting citation{'s' if len(cites) != 1 else ''}"
     return "remark", "Added research remark", lines, stats, []
+
+
+def _note_body(
+    title: str,
+    inputs: dict[str, Any],
+    artifact_data: Any,
+) -> tuple[EventKind, str, list[str], Optional[str], list[PreviewRow]]:
+    note = artifact_data.get("note") if isinstance(artifact_data, dict) else None
+    if not isinstance(note, dict):
+        note = {}
+    name = note.get("title") or inputs.get("title")
+    text = (note.get("text") or inputs.get("text") or "").strip()
+    note_id = note.get("id") or inputs.get("note_id")
+    lines = _lines_nonempty(
+        [
+            str(name) if name else None,
+            text[:90] + ("…" if len(text) > 90 else "") if text else None,
+            f"id {note_id}" if note_id and not name else None,
+        ]
+    )
+    cites = list(note.get("series") or inputs.get("series") or [])
+    stats = None
+    if cites:
+        stats = f"{len(cites)} observation cite{'s' if len(cites) != 1 else ''}"
+    return "remark", title, lines, stats, []
 
 
 def _workspace_lines(inputs: dict[str, Any], artifact_data: Any) -> list[str]:

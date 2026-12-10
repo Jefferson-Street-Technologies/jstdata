@@ -17,6 +17,11 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Label, ListItem, ListView, Static
 
 from ..client import JSTDataClient
+from ..investigation.analytical import (
+    AnalyticalConfig,
+    check_series_compatibility,
+    explain_block,
+)
 from ..investigation.model import (
     ResearchContext,
     Workspace,
@@ -217,6 +222,7 @@ class TableScreen(BaseScreen):
         *,
         input_context: Optional[ResearchContext] = None,
         sort_by: Optional[str] = None,
+        config_id: Optional[str] = None,
         **kwargs,
     ) -> None:
         super().__init__()
@@ -224,9 +230,12 @@ class TableScreen(BaseScreen):
         self.workspace = workspace
         self._input_context = input_context
         self.sort_by = sort_by if sort_by in (None, "id", "value") else None
+        self.config_id = config_id
         self._rows: list[TableRow] = []
         self._metric_ids: list[str] = []
         self._loaded = False
+        self._blocked: bool = False
+        self._block_message: str = ""
         self._parent_overrides: Optional[ResearchContext] = None
         self._focus_mode: FocusMode = "row"
         self._col_index: int = 0
@@ -234,6 +243,25 @@ class TableScreen(BaseScreen):
         self._preview: dict[tuple[str, str], PreviewRow] = {}
         self._preview_loaded = False
         self._preview_error: Optional[str] = None
+
+    def _analytical_config(self) -> Optional[AnalyticalConfig]:
+        """Resolve Session AnalyticalConfig when the host exposes one."""
+        fn = getattr(self.app, "analytical_config_for_table", None)
+        if callable(fn):
+            try:
+                cfg = fn(self.config_id)
+            except Exception:
+                cfg = None
+            if isinstance(cfg, AnalyticalConfig):
+                return cfg
+        if self.config_id:
+            return AnalyticalConfig.from_workspace(
+                self.config_id,
+                self.workspace,
+                kind="cross_section",
+                sort_by=self.sort_by,
+            )
+        return None
 
     def _resolved_input_context(self) -> ResearchContext:
         # Do not name this ``_context`` — Textual's MessagePump uses that.
@@ -357,6 +385,30 @@ class TableScreen(BaseScreen):
         if not self._loaded:
             self._render_idle_chrome()
 
+    def _clear_blocked_state(self) -> None:
+        self._blocked = False
+        self._block_message = ""
+        self._rows = []
+        self._metric_ids = []
+        self._loaded = False
+
+    def _show_blocked(self, message: str) -> None:
+        self._blocked = True
+        self._block_message = message
+        self._rows = []
+        self._metric_ids = []
+        self._loaded = False
+        self._col_index = 0
+        self._focus_mode = "row"
+        self._clear_header_row()
+        listing = self.query_one("#table-list", ListView)
+        listing.clear()
+        for line in message.splitlines() or [message]:
+            listing.append(ListItem(Label(line)))
+        status = self.query_one("#table-status", Static)
+        status.update("Blocked — resolve frequency/units, then press r")
+        self.refresh_footer()
+
     @work(exclusive=True, group="table")
     async def load_table(self) -> None:
         ctx = self._resolved_input_context()
@@ -381,6 +433,12 @@ class TableScreen(BaseScreen):
         except Exception as exc:
             status.update(f"Error: {exc}")
             return
+        cfg = self._analytical_config()
+        report = check_series_compatibility(series_list, config=cfg)
+        if report.blocked:
+            self._show_blocked(explain_block(report))
+            return
+        self._clear_blocked_state()
         self._rows, self._metric_ids = self._build_rows(series_list, ctx)
         self._loaded = True
         self._col_index = 0
@@ -738,6 +796,7 @@ def create_table_screen(
     workspace,
     input_context=None,
     sort_by=None,
+    config_id=None,
     **kwargs,
 ):
     return TableScreen(
@@ -745,6 +804,7 @@ def create_table_screen(
         workspace,
         input_context=input_context,
         sort_by=sort_by,
+        config_id=config_id,
     )
 
 
@@ -755,7 +815,7 @@ TABLE = register(
         description=(
             "Latest-value comparison over Input Context. Cheap /preview "
             "coverage on open; /query only on r. Enter drills to entity, "
-            "metric, or release."
+            "metric, or release. Hard-blocks mixed frequency/units."
         ),
         create_screen=create_table_screen,
         arguments=(
@@ -764,6 +824,11 @@ TABLE = register(
                 type="string",
                 description="Query sort: id (default) or value (rank-like)",
                 choices=("id", "value"),
+            ),
+            ActionArgument(
+                name="config_id",
+                type="string",
+                description="Session AnalyticalConfig id (cross_section)",
             ),
         ),
         bindings=(

@@ -81,8 +81,8 @@ def test_sidebar_refresh_splits_drafts_and_saved():
     pane = PaneBar()
     pane._paint()
     painted = str(pane.render())
-    assert "Home" in painted
-    assert "Search" in painted
+    assert "Home" not in painted
+    assert "Search" not in painted
     assert "Commands" in painted
     assert "+" in painted
 

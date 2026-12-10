@@ -317,29 +317,78 @@ def _allocate_migrated_session_id(
     return allocate_session_id(preferred=combined, app_dir=app_dir)
 
 
+def _projects_marker_path(*, app_dir: Optional[Path] = None) -> Path:
+    base = (
+        _client.APP_DIR / "projects"
+        if app_dir is None
+        else Path(app_dir) / "projects"
+    )
+    return base / _MIGRATED_MARKER
+
+
+def _build_session_lineage_index(
+    *, app_dir: Optional[Path]
+) -> tuple[dict[tuple[str, str], str], set[str]]:
+    """Load each Session once.
+
+    Returns ``(lineage_to_session_id, session_ids)`` where lineage keys are
+    ``(project_id, investigation_id)``.
+    """
+    lineage: dict[tuple[str, str], str] = {}
+    ids: set[str] = set()
+    base = sessions_dir(app_dir=app_dir)
+    if not base.exists():
+        return lineage, ids
+    for path in base.iterdir():
+        if not (path.is_dir() and (path / SESSION_FILENAME).is_file()):
+            continue
+        try:
+            session = load_session(path.name, app_dir=app_dir)
+        except InvestigationError:
+            continue
+        ids.add(session.id)
+        origin = session.migrated_from or {}
+        project = origin.get("project")
+        investigation = origin.get("investigation")
+        if project and investigation:
+            lineage[(project, investigation)] = session.id
+        # One-investigation projects often use id == investigation id.
+        lineage.setdefault((session.id, session.id), session.id)
+    return lineage, ids
+
+
 def migrate_projects_to_sessions(
-    *, app_dir: Optional[Path] = None
+    *, app_dir: Optional[Path] = None, force: bool = False
 ) -> list[str]:
     """Copy each project investigation into a Session. Idempotent.
 
     Leaves project trees intact. Writes ``projects/.migrated-to-sessions``.
     Returns session ids created by this pass.
+
+    After the first successful migration, subsequent calls are a cheap marker
+    check plus an O(sessions) index (not O(projects × sessions) YAML loads).
     """
     migrate_legacy_investigations(app_dir=app_dir)
     ensure_sessions_dir(app_dir=app_dir)
-    created: list[str] = []
+    marker = _projects_marker_path(app_dir=app_dir)
+    # Marker means the bulk copy already ran. New Sessions are created by
+    # create_session / persist_investigation_as_session — not by re-scanning.
+    if marker.is_file() and not force:
+        return []
 
+    lineage, known_ids = _build_session_lineage_index(app_dir=app_dir)
+
+    created: list[str] = []
     for project_id in list_projects(app_dir=app_dir):
         try:
             project = load_project(project_id, app_dir=app_dir)
         except InvestigationError:
             continue
         for inv_id in project.investigations:
-            # Skip if a session already claims this lineage or id.
-            already = _find_session_for_lineage(
-                project_id, inv_id, app_dir=app_dir
-            )
+            already = lineage.get((project_id, inv_id))
             if already is not None:
+                continue
+            if inv_id in known_ids and project_id == inv_id:
                 continue
             if session_exists(inv_id, app_dir=app_dir) and project_id == inv_id:
                 continue
@@ -352,7 +401,9 @@ def migrate_projects_to_sessions(
             sid = _allocate_migrated_session_id(
                 project_id, inv_id, app_dir=app_dir
             )
-            if session_exists(sid, app_dir=app_dir):
+            if sid in known_ids or session_exists(sid, app_dir=app_dir):
+                lineage[(project_id, inv_id)] = sid
+                known_ids.add(sid)
                 continue
             session = Session.from_investigation(
                 inv,
@@ -365,15 +416,12 @@ def migrate_projects_to_sessions(
             )
             save_session(session, app_dir=app_dir)
             created.append(sid)
+            lineage[(project_id, inv_id)] = sid
+            known_ids.add(sid)
 
-    marker_dir = (
-        _client.APP_DIR / "projects"
-        if app_dir is None
-        else app_dir / "projects"
-    )
     try:
-        marker_dir.mkdir(parents=True, exist_ok=True)
-        (marker_dir / _MIGRATED_MARKER).write_text(
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
             f"migrated_at: {time.time()}\ncreated_sessions: {created}\n",
             encoding="utf-8",
         )
@@ -388,24 +436,12 @@ def _find_session_for_lineage(
     *,
     app_dir: Optional[Path],
 ) -> Optional[str]:
-    base = sessions_dir(app_dir=app_dir)
-    if not base.exists():
-        return None
-    for path in base.iterdir():
-        if not (path.is_dir() and (path / SESSION_FILENAME).is_file()):
-            continue
-        try:
-            session = load_session(path.name, app_dir=app_dir)
-        except InvestigationError:
-            continue
-        origin = session.migrated_from or {}
-        if (
-            origin.get("project") == project_id
-            and origin.get("investigation") == investigation_id
-        ):
-            return session.id
-        if session.id == investigation_id and project_id == investigation_id:
-            return session.id
+    lineage, known_ids = _build_session_lineage_index(app_dir=app_dir)
+    found = lineage.get((project_id, investigation_id))
+    if found is not None:
+        return found
+    if project_id == investigation_id and investigation_id in known_ids:
+        return investigation_id
     return None
 
 
@@ -415,17 +451,8 @@ def find_session_for_investigation(
     """Resolve a legacy investigation id to a Session id when possible."""
     if session_exists(investigation_id, app_dir=app_dir):
         return investigation_id
-    base = sessions_dir(app_dir=app_dir)
-    if not base.exists():
-        return None
-    for path in base.iterdir():
-        if not (path.is_dir() and (path / SESSION_FILENAME).is_file()):
-            continue
-        try:
-            session = load_session(path.name, app_dir=app_dir)
-        except InvestigationError:
-            continue
-        origin = session.migrated_from or {}
-        if origin.get("investigation") == investigation_id:
-            return session.id
+    lineage, _known = _build_session_lineage_index(app_dir=app_dir)
+    for (_project, investigation), sid in lineage.items():
+        if investigation == investigation_id:
+            return sid
     return None

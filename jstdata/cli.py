@@ -1505,6 +1505,53 @@ def preview_cmd(investigation_id: str | None, no_open: bool) -> None:
         progress.succeed(f"Wrote {path}")
 
 
+@cli.command("browse")
+@click.argument("session_id", required=False, default=None)
+@click.option(
+    "--port",
+    default=8765,
+    show_default=True,
+    help="Localhost port for the read-only live preview server",
+)
+@click.option(
+    "--no-open",
+    is_flag=True,
+    help="Do not open a browser tab",
+)
+def browse_cmd(session_id: str | None, port: int, no_open: bool) -> None:
+    """Serve a live-updating, read-only Session preview in the browser.
+
+    Polls Session / investigation YAML for changes and re-renders. One
+    Session at a time (active or explicit id). Ctrl+C stops the server.
+
+    \b
+    jst browse
+    jst browse aerospace
+    jst browse --port 9000
+    """
+    from .browse import browse_session
+    from .investigation import InvestigationError
+    from .preview import ProgressSpinner
+
+    with ProgressSpinner() as progress:
+        try:
+            browse_session(
+                client,
+                session_id,
+                port=port,
+                open_browser=not no_open,
+                progress=progress.update,
+            )
+        except InvestigationError as e:
+            progress.fail(str(e))
+            click.echo(f"Error: {e}", err=True)
+            sys.exit(2)
+        except Exception as e:
+            progress.fail(str(e))
+            click.echo(f"Error: {e}", err=True)
+            sys.exit(1)
+
+
 @cli.command("ls")
 @click.option(
     "--plain",
