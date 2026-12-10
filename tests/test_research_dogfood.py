@@ -354,6 +354,143 @@ def test_reply_stream_filter_emits_json_only():
     assert "{" in gate.raw and "Exiting" in gate.raw
 
 
+def test_validate_query_and_release_propose():
+    from jstdata.investigation.local_llm import validate_assistant_op
+
+    q = validate_assistant_op(
+        {
+            "op": "query.propose",
+            "title": "Pakistan",
+            "metric": ["gdp", "inflation-cpi"],
+            "entity": ["pakistan"],
+            "labels": {"gdp": "GDP", "pakistan": "Pakistan"},
+        }
+    )
+    assert q["op"] == "query.propose"
+    assert q["metric"] == ["gdp", "inflation-cpi"]
+    assert q["entity"] == ["pakistan"]
+
+    r = validate_assistant_op(
+        {"op": "release.propose", "release_id": "rel-1", "label": "NVIDIA 10-K"}
+    )
+    assert r["op"] == "release.propose"
+    assert r["release_id"] == "rel-1"
+
+
+def test_heuristic_plan_query_vs_release():
+    from jstdata.investigation.assistant_propose import (
+        _heuristic_plan,
+        format_proposal,
+    )
+
+    q = _heuristic_plan("I wanna get a rundown on the state of pakistan right now")
+    assert q["kind"] == "query"
+    assert "pakistan" in q["entity_query"]
+    assert q["metric_queries"]
+
+    rel = _heuristic_plan("I want to see the latest nvidia filing")
+    assert rel["kind"] == "release"
+    assert "nvidia" in rel["release_query"]
+
+    # Stock-price asks stay on the query path (not global YFinance releases).
+    price = _heuristic_plan("air products stock price")
+    assert price["kind"] == "query"
+    assert "air" in price["entity_query"] and "products" in price["entity_query"]
+    assert any("price" in m for m in price["metric_queries"])
+
+    text = format_proposal(
+        {
+            "op": "query.propose",
+            "title": "Pakistan",
+            "metric": ["gdp"],
+            "entity": ["pakistan"],
+            "labels": {"gdp": "GDP", "pakistan": "Pakistan"},
+        }
+    )
+    assert "Propose query" in text
+    assert "Enter accept" in text
+
+
+def test_assistant_entity_rank_prefers_air_products_over_ticker_air():
+    from jstdata.investigation.assistant_propose import _pick_best_entity
+
+    picked = _pick_best_entity(
+        "air products",
+        [
+            ("ticker:AIR", "AIR"),
+            ("cik:2969", "Air Products & Chemicals, Inc."),
+            ("cik:1009891", "AIR INDUSTRIES GROUP"),
+        ],
+    )
+    assert picked is not None
+    assert picked[0] == "cik:2969"
+
+
+def test_assistant_release_search_ignores_yfinance_price_dumps():
+    from datetime import date
+
+    from jstdata.investigation import assistant_propose as ap
+    from jstdata.models import Release
+
+    class _Client:
+        def list_releases(self, *a, **k):
+            return [
+                Release(
+                    id="yf:2026-12-08",
+                    label="YFinance Stock Prices 2026-12-08",
+                    release_date=date(2026, 12, 8),
+                    source="YFinance",
+                ),
+                Release(
+                    id="0000002969-26-000050",
+                    label="10-K — Air Products & Chemicals, Inc. (2026-11-19)",
+                    release_date=date(2026, 11, 19),
+                    source="10-K",
+                ),
+            ]
+
+    # Soft "stock"/"price" tokens alone must not select the YFinance dump.
+    hits = ap._search_releases(_Client(), "air products stock price")
+    assert all(h[0] != "yf:2026-12-08" for h in hits)
+    assert any("Air Products" in h[1] for h in hits)
+
+
+def test_propose_from_utterance_uses_search_hits(monkeypatch, tmp_path: Path):
+    from jstdata.investigation import assistant_propose as ap
+    from jstdata.investigation.assistant_propose import propose_from_utterance
+
+    class _Client:
+        def list_releases(self, *a, **k):
+            return []
+
+    progress: list[str] = []
+
+    monkeypatch.setattr(
+        ap,
+        "_search_entities",
+        lambda client, query, **kw: [("pakistan", "Pakistan")],
+    )
+    monkeypatch.setattr(
+        ap,
+        "_search_metrics",
+        lambda client, query, **kw: [(f"m-{query}", query.title())],
+    )
+    monkeypatch.setattr(ap, "model_available", lambda **kw: False)
+    monkeypatch.setattr(ap, "resolve_llama_cli", lambda **kw: None)
+
+    op = propose_from_utterance(
+        "rundown on pakistan",
+        client=_Client(),
+        app_dir=tmp_path,
+        on_progress=progress.append,
+    )
+    assert op["op"] == "query.propose"
+    assert op["entity"] == ["pakistan"]
+    assert op["metric"]
+    assert any("Searching entities" in p for p in progress)
+    assert any("Searching metrics" in p for p in progress)
+
+
 def test_preview_session_sections_html(tmp_path: Path):
     inv = create_investigation(
         "preview-demo",

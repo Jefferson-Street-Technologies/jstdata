@@ -30,7 +30,8 @@ from ..investigation.model import (
 )
 from ..investigation.ui_primitives import ActionButton
 
-from ..models import EntityRelationship, Metric
+from ..models import EntityRelationship, Metric, Release
+from .associated_releases import collect_associated_releases
 from .base import (
     ActionArgument,
     ActionBinding,
@@ -44,9 +45,10 @@ from .screen import BaseScreen
 
 RELATIONS_PAGE = 50
 ASSOCIATES_PAGE = 50
+RELEASES_PAGE = 40
 SEARCH_DEBOUNCE_S = 0.3
 
-Pane = Literal["metrics", "relations"]
+Pane = Literal["metrics", "relations", "releases"]
 RelationDirection = Literal["outgoing", "incoming"]
 RELATIONSHIP_TYPES = (
     "classified_as",
@@ -151,6 +153,26 @@ class RelationRow(ListItem):
         yield Label(f"  {self.display_label}")
 
 
+class ReleaseAssocRow(ListItem):
+    """Release card — label, date/source, id."""
+
+    def __init__(self, release: Release) -> None:
+        super().__init__()
+        self.release = release
+
+    def compose(self) -> ComposeResult:
+        r = self.release
+        yield Label(r.label or r.id, classes="assoc-name")
+        bits: list[str] = []
+        if r.release_date:
+            bits.append(str(r.release_date))
+        if r.source:
+            bits.append(r.source)
+        if bits:
+            yield Label(" · ".join(bits), classes="assoc-meta")
+        yield Label(r.id, classes="assoc-id")
+
+
 class EntityScreen(BaseScreen):
     """Show id/label, associated metrics, and relations for one entity."""
 
@@ -163,7 +185,7 @@ class EntityScreen(BaseScreen):
         Binding("enter", "confirm", "Open chart / related entity", priority=True),
         Binding("j", "cursor_down", "Cursor Down", show=False),
         Binding("k", "cursor_up", "Cursor Up", show=False),
-        Binding("tab", "cycle_pane", "Metrics / relations", priority=True),
+        Binding("tab", "cycle_pane", "Metrics / relations / releases", priority=True),
         Binding(
             "shift+tab",
             "cycle_pane_reverse",
@@ -173,6 +195,7 @@ class EntityScreen(BaseScreen):
         ),
         Binding("m", "focus_metrics", "Metrics tab", show=False),
         Binding("R", "focus_relations", "Relations tab", show=False),
+        Binding("L", "focus_releases", "Releases tab", show=False),
         Binding("space", "collect", "Collect highlighted metric", show=False),
         Binding("a", "collect_self", "Add this entity to workspace", show=False),
     ]
@@ -239,11 +262,11 @@ class EntityScreen(BaseScreen):
     #assoc-filter:focus {
         border: tall #86efac;
     }
-    #metrics-list, #relations-list {
+    #metrics-list, #relations-list, #releases-list {
         height: 1fr;
         background: #0c0c0c;
     }
-    MetricAssocRow {
+    MetricAssocRow, ReleaseAssocRow {
         height: auto;
         min-height: 4;
         max-height: 6;
@@ -252,7 +275,7 @@ class EntityScreen(BaseScreen):
         background: transparent;
         color: #e0e0e0;
     }
-    MetricAssocRow.--highlight {
+    MetricAssocRow.--highlight, ReleaseAssocRow.--highlight {
         background: #1a3a2a;
         border-left: solid #4ade80;
     }
@@ -315,6 +338,7 @@ class EntityScreen(BaseScreen):
         # (direction, edge) — both outgoing and incoming are shown together.
         self._relations: list[tuple[RelationDirection, EntityRelationship]] = []
         self._metrics: list[Metric] = []
+        self._releases: list[Release] = []
         self._pane: Pane = "metrics"
         self._loaded = False
         self._parent_overrides: Optional[ResearchContext] = None
@@ -378,8 +402,15 @@ class EntityScreen(BaseScreen):
                     variant="tab",
                     id="entity-tab-relations",
                 )
+                yield ActionButton(
+                    "Releases",
+                    action_id="focus_releases",
+                    shortcut="L",
+                    variant="tab",
+                    id="entity-tab-releases",
+                )
             yield Static(
-                "Press [bold]r[/bold] to load metrics & relationships",
+                "Press [bold]r[/bold] to load metrics, relationships & releases",
                 id="entity-status",
                 markup=True,
             )
@@ -391,6 +422,7 @@ class EntityScreen(BaseScreen):
                 )
             yield ListView(id="metrics-list")
             yield ListView(id="relations-list")
+            yield ListView(id="releases-list")
 
     def on_mount(self) -> None:
         super().on_mount()
@@ -471,11 +503,13 @@ class EntityScreen(BaseScreen):
     def footer_action_keys(self) -> list[str]:
         keys: list[str] = []
         if self._loaded:
-            keys.append("[bold]tab[/bold] metrics/rels")
-            keys.append("[bold]/[/bold] filter")
+            keys.append("[bold]tab[/bold] metrics/rels/releases")
             if self._pane == "metrics":
+                keys.append("[bold]/[/bold] filter")
                 keys.append("[bold]enter[/bold] chart")
                 keys.append("[bold]space[/bold] collect")
+            elif self._pane == "releases":
+                keys.append("[bold]enter[/bold] open release")
             else:
                 keys.append("[bold]enter[/bold] open")
         else:
@@ -489,29 +523,37 @@ class EntityScreen(BaseScreen):
     def _refresh_tabs(self) -> None:
         n_m = len(self._metrics)
         n_r = len(self._relations)
+        n_rel = len(self._releases)
         m_extra = "+" if self.has_more else ""
         try:
             metrics_btn = self.query_one("#entity-tab-metrics", ActionButton)
             relations_btn = self.query_one("#entity-tab-relations", ActionButton)
+            releases_btn = self.query_one("#entity-tab-releases", ActionButton)
             metrics_btn.set_label(f"Metrics ({n_m}{m_extra})", shortcut="m")
             relations_btn.set_label(f"Relationships ({n_r})", shortcut="R")
+            releases_btn.set_label(f"Releases ({n_rel})", shortcut="L")
             metrics_btn.set_class(self._pane == "metrics", "-active")
             relations_btn.set_class(self._pane == "relations", "-active")
+            releases_btn.set_class(self._pane == "releases", "-active")
         except Exception:  # noqa: BLE001
             pass
 
     def _active_list(self) -> ListView:
         if self._pane == "metrics":
             return self.query_one("#metrics-list", ListView)
+        if self._pane == "releases":
+            return self.query_one("#releases-list", ListView)
         return self.query_one("#relations-list", ListView)
 
     def _focus_pane(self, pane: Pane) -> None:
         self._pane = pane
         metrics = self.query_one("#metrics-list", ListView)
         relations = self.query_one("#relations-list", ListView)
+        releases = self.query_one("#releases-list", ListView)
         wrap = self.query_one("#assoc-filter-wrap")
         metrics.display = pane == "metrics"
         relations.display = pane == "relations"
+        releases.display = pane == "releases"
         wrap.display = pane == "metrics"
         self._refresh_tabs()
         self._active_list().focus()
@@ -527,12 +569,17 @@ class EntityScreen(BaseScreen):
     def action_focus_relations(self) -> None:
         self._focus_pane("relations")
 
+    def action_focus_releases(self) -> None:
+        self._focus_pane("releases")
+
     @on(ActionButton.Pressed)
     def _on_tab_pressed(self, event: ActionButton.Pressed) -> None:
         if event.button_id == "focus_metrics":
             self.action_focus_metrics()
         elif event.button_id == "focus_relations":
             self.action_focus_relations()
+        elif event.button_id == "focus_releases":
+            self.action_focus_releases()
 
     def action_load(self) -> None:
         if not self._entity_id:
@@ -561,10 +608,17 @@ class EntityScreen(BaseScreen):
         if isinstance(self.focused, Input):
             self.action_leave_filter()
             return
-        self._focus_pane("relations" if self._pane == "metrics" else "metrics")
+        order: list[Pane] = ["metrics", "relations", "releases"]
+        idx = order.index(self._pane) if self._pane in order else 0
+        self._focus_pane(order[(idx + 1) % len(order)])
 
     def action_cycle_pane_reverse(self) -> None:
-        self.action_cycle_pane()
+        if isinstance(self.focused, Input):
+            self.action_leave_filter()
+            return
+        order: list[Pane] = ["metrics", "relations", "releases"]
+        idx = order.index(self._pane) if self._pane in order else 0
+        self._focus_pane(order[(idx - 1) % len(order)])
 
     def action_cursor_down(self) -> None:
         if isinstance(self.focused, Input):
@@ -641,6 +695,12 @@ class EntityScreen(BaseScreen):
             return child.rel
         return None
 
+    def _highlighted_release(self) -> Optional[Release]:
+        child = self.query_one("#releases-list", ListView).highlighted_child
+        if isinstance(child, ReleaseAssocRow):
+            return child.release
+        return None
+
     def action_confirm(self) -> None:
         if isinstance(self.focused, Input):
             self.action_leave_filter()
@@ -663,6 +723,21 @@ class EntityScreen(BaseScreen):
                     self._parent_overrides, entity=[rel.id]
                 ),
                 description=f"Entity {rel.id}",
+            )
+            return
+        if self._pane == "releases":
+            release = self._highlighted_release()
+            if release is None:
+                self.notify("No release highlighted", severity="warning")
+                return
+            if hasattr(self.app, "remember_label"):
+                self.app.remember_label(release.id, release.label or release.id)
+            open_fn(
+                "release",
+                context=focus_replace_context(
+                    self._parent_overrides, release=[release.id]
+                ),
+                description=release.label or release.id,
             )
             return
         metric = self._highlighted_metric()
@@ -695,6 +770,12 @@ class EntityScreen(BaseScreen):
     def on_relation_selected(self, event: ListView.Selected) -> None:
         if isinstance(event.item, RelationRow):
             self._pane = "relations"
+            self.action_confirm()
+
+    @on(ListView.Selected, "#releases-list")
+    def on_release_selected(self, event: ListView.Selected) -> None:
+        if isinstance(event.item, ReleaseAssocRow):
+            self._pane = "releases"
             self.action_confirm()
 
     @on(ListView.Highlighted, "#metrics-list")
@@ -851,6 +932,21 @@ class EntityScreen(BaseScreen):
 
         await asyncio.gather(*[_one(rid) for rid in missing])
 
+    def _show_releases(self, releases: list[Release]) -> None:
+        self._releases = list(releases)
+        rel_list = self.query_one("#releases-list", ListView)
+        rel_list.clear()
+        if not releases:
+            rel_list.append(
+                ListItem(Label("[dim](no releases on recent observations)[/]", markup=True))
+            )
+        else:
+            for release in releases:
+                if hasattr(self.app, "remember_label"):
+                    self.app.remember_label(release.id, release.label or release.id)
+                rel_list.append(ReleaseAssocRow(release))
+        self._refresh_tabs()
+
     def _update_status(self, query: str | None) -> None:
         status = self.query_one("#entity-status", Static)
         m_extra = "+" if self.has_more else ""
@@ -864,13 +960,15 @@ class EntityScreen(BaseScreen):
         qbit = f" · “{query}”" if query else ""
         status.update(
             f"{len(self._metrics)}{m_extra} metrics{qbit} · "
-            f"{n_out + n_in}{r_extra} relationships (→{n_out} · ←{n_in})"
+            f"{n_out + n_in}{r_extra} relationships (→{n_out} · ←{n_in}) · "
+            f"{len(self._releases)} releases"
         )
         self._refresh_tabs()
         meta = self.query_one("#entity-meta", Static)
         meta.update(
             f"{len(self._metrics)}{m_extra} metrics · "
-            f"{n_out + n_in}{r_extra} relationships"
+            f"{n_out + n_in}{r_extra} relationships · "
+            f"{len(self._releases)} releases"
         )
 
     def _with_client_cache(self, refresh: bool, fn, /, *args, **kwargs):
@@ -901,7 +999,7 @@ class EntityScreen(BaseScreen):
         fetch_limit = page_fetch_limit(ASSOCIATES_PAGE)
         try:
             if reset_meta or not self._entity_meta_loaded:
-                entity, relations_pair, raw = await asyncio.gather(
+                entity, relations_pair, raw, releases = await asyncio.gather(
                     asyncio.to_thread(
                         self._with_client_cache,
                         refresh,
@@ -923,6 +1021,14 @@ class EntityScreen(BaseScreen):
                         limit=fetch_limit,
                         offset=self.page_offset,
                     ),
+                    asyncio.to_thread(
+                        self._with_client_cache,
+                        refresh,
+                        collect_associated_releases,
+                        self.client,
+                        entity=[entity_id],
+                        limit=RELEASES_PAGE,
+                    ),
                 )
                 if entity_id != self._entity_id:
                     self.loading_more = False
@@ -941,6 +1047,7 @@ class EntityScreen(BaseScreen):
                 outgoing, incoming = relations_pair
                 await self._resolve_relation_labels(outgoing + incoming)
                 self._show_relations(outgoing=outgoing, incoming=incoming)
+                self._show_releases(list(releases or []))
                 self._entity_meta_loaded = True
             else:
                 raw = await asyncio.to_thread(
@@ -1000,9 +1107,9 @@ ENTITY_VIEW = register(
         name="Entity",
         description=(
             "Inspect a focused entity (id, label, associated metrics, "
-            "relationships). Idle until load (r); / searches metrics; "
-            "relationships show both outgoing and incoming. Membership "
-            "(taxonomy) ≠ classification (classified_as)."
+            "relationships, and releases). Idle until load (r); / searches "
+            "metrics; relationships show both outgoing and incoming. "
+            "Membership (taxonomy) ≠ classification (classified_as)."
         ),
         create_screen=create_entity_screen,
         arguments=(
@@ -1038,9 +1145,17 @@ ENTITY_VIEW = register(
             ),
         ),
         bindings=(
-            ActionBinding("r", "load", "Load entity details, metrics, and relations"),
+            ActionBinding(
+                "r",
+                "load",
+                "Load entity details, metrics, relations, and releases",
+            ),
             ActionBinding("/", "focus_filter", "Search metrics for this entity"),
-            ActionBinding("tab", "cycle_pane", "Switch metrics / relationships lists"),
+            ActionBinding(
+                "tab",
+                "cycle_pane",
+                "Switch metrics / relationships / releases lists",
+            ),
             ActionBinding(
                 "j / k",
                 "cursor",
@@ -1049,7 +1164,7 @@ ENTITY_VIEW = register(
             ActionBinding(
                 "enter",
                 "confirm",
-                "Open metric (metrics pane) or related entity (relations pane)",
+                "Open metric, related entity, or release for the active pane",
             ),
             ActionBinding(
                 "a",

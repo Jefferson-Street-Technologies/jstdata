@@ -56,6 +56,8 @@ ASSISTANT_OPS = frozenset(
         "query.add_resource",
         "research.open_table",
         "note.add",
+        "query.propose",
+        "release.propose",
     }
 )
 
@@ -580,31 +582,90 @@ def stream_json_op(
     return validate_assistant_op(raw)
 
 
+def parse_json_object(raw: Any) -> Optional[dict[str, Any]]:
+    """Extract a JSON object from model text; None if unparseable."""
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def complete_free_json(
+    user_text: str,
+    *,
+    system_prompt: str,
+    app_dir: Optional[Path] = None,
+    max_tokens: int = 180,
+) -> Optional[dict[str, Any]]:
+    """One-shot llama completion returning a raw JSON object (no op catalog)."""
+    if not model_available(app_dir=app_dir) or not resolve_llama_cli(app_dir=app_dir):
+        return None
+    cli = resolve_llama_cli(app_dir=app_dir)
+    if not cli:
+        return None
+    cmd = _llama_cli_cmd(
+        cli=cli,
+        model=default_model_path(app_dir=app_dir),
+        system_prompt=system_prompt,
+        user_text=user_text,
+        max_tokens=max_tokens,
+    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError:
+        return None
+    assert proc.stdout is not None
+    chunks: list[str] = []
+    try:
+        while True:
+            ch = proc.stdout.read(1)
+            if not ch:
+                break
+            chunks.append(ch)
+        proc.wait(timeout=120)
+    except Exception:  # noqa: BLE001
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        return None
+    return parse_json_object(_strip_llama_noise("".join(chunks)))
+
+
 def validate_assistant_op(raw: Any) -> dict[str, Any]:
     """Parse/validate assistant JSON without requiring a model."""
-    data: Any = raw
-    if isinstance(raw, str):
-        text = raw.strip()
-        # Strip optional ```json fences
-        if text.startswith("```"):
-            lines = text.splitlines()
-            if lines and lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            text = "\n".join(lines).strip()
-        # Take first JSON object if prose surrounds it.
-        start = text.find("{")
-        end = text.rfind("}")
-        if start >= 0 and end > start:
-            text = text[start : end + 1]
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            return {
-                "op": "clarify",
-                "message": "Model reply was not valid JSON. Rephrase?",
-            }
+    data: Any = parse_json_object(raw) if not isinstance(raw, dict) else raw
+    if data is None and isinstance(raw, str):
+        return {
+            "op": "clarify",
+            "message": "Model reply was not valid JSON. Rephrase?",
+        }
     if not isinstance(data, dict):
         return {"op": "clarify", "message": "Expected a JSON object."}
     op = data.get("op")
@@ -688,6 +749,51 @@ def _normalize_op(op: str, data: dict[str, Any]) -> dict[str, Any]:
         pin = data.get("analytical_config_id")
         if pin is not None:
             out["analytical_config_id"] = str(pin).strip() or None
+        return out
+    if op == "query.propose":
+        metrics = data.get("metric") or []
+        entities = data.get("entity") or []
+        if isinstance(metrics, str):
+            metrics = [metrics]
+        if isinstance(entities, str):
+            entities = [entities]
+        if not isinstance(metrics, list) or not isinstance(entities, list):
+            return {
+                "op": "clarify",
+                "message": "query.propose needs metric[] and entity[].",
+            }
+        metrics = [str(m).strip() for m in metrics if str(m).strip()]
+        entities = [str(e).strip() for e in entities if str(e).strip()]
+        if not metrics or not entities:
+            return {
+                "op": "clarify",
+                "message": "query.propose needs at least one metric and entity.",
+            }
+        out["metric"] = metrics
+        out["entity"] = entities
+        title = data.get("title")
+        if title is not None:
+            out["title"] = str(title).strip() or None
+        labels = data.get("labels")
+        if isinstance(labels, dict):
+            out["labels"] = {
+                str(k): str(v) for k, v in labels.items() if k and v is not None
+            }
+        return out
+    if op == "release.propose":
+        rid = data.get("release_id") or data.get("id")
+        if not isinstance(rid, str) or not rid.strip():
+            return {
+                "op": "clarify",
+                "message": "release.propose needs release_id.",
+            }
+        out["release_id"] = rid.strip()
+        label = data.get("label") or data.get("title")
+        if label is not None:
+            out["label"] = str(label).strip() or rid.strip()
+        title = data.get("title")
+        if title is not None:
+            out["title"] = str(title).strip() or None
         return out
     return {"op": "clarify", "message": f"Unhandled op {op!r}."}
 

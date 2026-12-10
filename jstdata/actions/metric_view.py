@@ -22,13 +22,15 @@ from ..investigation.model import (
     focus_replace_context,
 )
 from ..investigation.ui_primitives import ActionButton
-from ..models import Entity, Metric, MetricTaxonomy, MetricVariant
+from ..models import Entity, Metric, MetricTaxonomy, MetricVariant, Release
+from .associated_releases import collect_associated_releases
 from .base import ActionBinding, ActionSpec, label_for, register, stage_ids
 from .pagination import page_fetch_limit, take_page
 from .screen import BaseScreen
 
 ASSOCIATES_PAGE = 50
 TAXONOMIES_PAGE = 100
+RELEASES_PAGE = 40
 SEARCH_DEBOUNCE_S = 0.3
 
 
@@ -72,6 +74,26 @@ class EntityAssocRow(ListItem):
         yield Label(self.entity.id, classes="assoc-id")
 
 
+class ReleaseAssocRow(ListItem):
+    """Release card — label, date/source, id."""
+
+    def __init__(self, release: Release) -> None:
+        super().__init__()
+        self.release = release
+
+    def compose(self) -> ComposeResult:
+        r = self.release
+        yield Label(r.label or r.id, classes="assoc-name")
+        bits: list[str] = []
+        if r.release_date:
+            bits.append(str(r.release_date))
+        if r.source:
+            bits.append(r.source)
+        if bits:
+            yield Label(" · ".join(bits), classes="assoc-meta")
+        yield Label(r.id, classes="assoc-id")
+
+
 class MetricScreen(BaseScreen):
     """Show metric focus plus covered entities — inverse of Entity view."""
 
@@ -84,9 +106,10 @@ class MetricScreen(BaseScreen):
         Binding("enter", "confirm", "Open chart", priority=True),
         Binding("j", "cursor_down", "Cursor Down", show=False),
         Binding("k", "cursor_up", "Cursor Up", show=False),
-        Binding("tab", "cycle_pane", "Definition / entities", priority=True),
+        Binding("tab", "cycle_pane", "Definition / entities / releases", priority=True),
         Binding("d", "focus_definition", "Definition tab", show=False),
         Binding("e", "focus_entities", "Entities tab", show=False),
+        Binding("L", "focus_releases", "Releases tab", show=False),
         Binding("space", "collect", "Collect highlighted entity", show=False),
         Binding("a", "collect_self", "Add this metric to workspace", show=False),
     ]
@@ -157,10 +180,36 @@ class MetricScreen(BaseScreen):
     #assoc-filter:focus {
         border: tall #86efac;
     }
-    #entities-list {
+    #entities-list, #releases-list {
         height: 1fr;
         background: #0c0c0c;
         display: none;
+    }
+    ReleaseAssocRow {
+        height: auto;
+        min-height: 3;
+        max-height: 5;
+        padding: 1 1;
+        border-left: solid #0c0c0c;
+        background: transparent;
+        color: #e0e0e0;
+    }
+    ReleaseAssocRow.--highlight {
+        background: #1a3a2a;
+        border-left: solid #4ade80;
+    }
+    .assoc-name {
+        height: 1;
+        color: #f5f5f5;
+        text-style: bold;
+    }
+    .assoc-meta {
+        height: 1;
+        color: #a8a8a8;
+    }
+    .assoc-id {
+        height: 1;
+        color: #555;
     }
     #metric-definition {
         height: 1fr;
@@ -262,6 +311,7 @@ class MetricScreen(BaseScreen):
         self._taxonomies: list[MetricTaxonomy] = []
         self._variants: list[MetricVariant] = []
         self._metric_obj: Optional[Metric] = None
+        self._releases: list[Release] = []
         self._pane: str = "definition"
         self.page_offset = 0
         self.has_more = False
@@ -307,6 +357,13 @@ class MetricScreen(BaseScreen):
                     variant="tab",
                     id="metric-tab-entities",
                 )
+                yield ActionButton(
+                    "Releases",
+                    action_id="focus_releases",
+                    shortcut="L",
+                    variant="tab",
+                    id="metric-tab-releases",
+                )
             yield Static(
                 "Press [bold]r[/bold] to load",
                 id="metric-status",
@@ -319,6 +376,7 @@ class MetricScreen(BaseScreen):
                     id="assoc-filter",
                 )
             yield ListView(id="entities-list")
+            yield ListView(id="releases-list")
             with Vertical(id="metric-definition"):
                 with VerticalScroll(id="metric-def-desc-wrap"):
                     yield Static("", id="metric-def-desc", markup=True)
@@ -476,28 +534,37 @@ class MetricScreen(BaseScreen):
 
     def _refresh_tabs(self) -> None:
         n = len(self._entities)
+        n_rel = len(self._releases)
         extra = "+" if self.has_more else ""
         try:
             def_btn = self.query_one("#metric-tab-definition", ActionButton)
             ent_btn = self.query_one("#metric-tab-entities", ActionButton)
+            rel_btn = self.query_one("#metric-tab-releases", ActionButton)
             def_btn.set_label("Definition", shortcut="d")
             ent_btn.set_label(f"Entities ({n}{extra})", shortcut="e")
+            rel_btn.set_label(f"Releases ({n_rel})", shortcut="L")
             def_btn.set_class(self._pane == "definition", "-active")
             ent_btn.set_class(self._pane == "entities", "-active")
+            rel_btn.set_class(self._pane == "releases", "-active")
         except Exception:  # noqa: BLE001
             pass
 
     def _focus_pane(self, pane: str) -> None:
         self._pane = pane
         entities = pane == "entities"
+        releases = pane == "releases"
+        definition = pane == "definition"
         self.query_one("#entities-list", ListView).display = entities
+        self.query_one("#releases-list", ListView).display = releases
         wrap = self.query_one("#assoc-filter-wrap")
         wrap.set_class(entities, "-visible")
         wrap.display = entities
-        self.query_one("#metric-definition").display = not entities
+        self.query_one("#metric-definition").display = definition
         self._refresh_tabs()
         if entities:
             self.query_one("#entities-list", ListView).focus()
+        elif releases:
+            self.query_one("#releases-list", ListView).focus()
         else:
             try:
                 self.query_one("#metric-taxonomies", DataTable).focus()
@@ -515,13 +582,16 @@ class MetricScreen(BaseScreen):
     def action_focus_entities(self) -> None:
         self._focus_pane("entities")
 
+    def action_focus_releases(self) -> None:
+        self._focus_pane("releases")
+
     def action_cycle_pane(self) -> None:
         if isinstance(self.focused, Input):
             self.action_leave_filter()
             return
-        self._focus_pane(
-            "entities" if self._pane == "definition" else "definition"
-        )
+        order = ["definition", "entities", "releases"]
+        idx = order.index(self._pane) if self._pane in order else 0
+        self._focus_pane(order[(idx + 1) % len(order)])
 
     @on(ActionButton.Pressed)
     def _on_tab_pressed(self, event: ActionButton.Pressed) -> None:
@@ -529,15 +599,19 @@ class MetricScreen(BaseScreen):
             self.action_focus_definition()
         elif event.button_id == "focus_entities":
             self.action_focus_entities()
+        elif event.button_id == "focus_releases":
+            self.action_focus_releases()
 
     def footer_action_keys(self) -> list[str]:
         keys: list[str] = []
         if self._loaded:
-            keys.append("[bold]tab[/bold] def/entities")
+            keys.append("[bold]tab[/bold] def/entities/releases")
             if self._pane == "entities":
                 keys.append("[bold]/[/bold] filter")
                 keys.append("[bold]enter[/bold] chart")
                 keys.append("[bold]space[/bold] collect")
+            elif self._pane == "releases":
+                keys.append("[bold]enter[/bold] open release")
             else:
                 keys.append("[bold]enter[/bold] inspect row")
         else:
@@ -582,7 +656,8 @@ class MetricScreen(BaseScreen):
             table = self.query_one("#metric-taxonomies", DataTable)
             table.action_cursor_down()
             return
-        lv = self.query_one("#entities-list", ListView)
+        lv_id = "#releases-list" if self._pane == "releases" else "#entities-list"
+        lv = self.query_one(lv_id, ListView)
         if hasattr(lv, "action_cursor_down"):
             lv.action_cursor_down()
 
@@ -593,7 +668,8 @@ class MetricScreen(BaseScreen):
             table = self.query_one("#metric-taxonomies", DataTable)
             table.action_cursor_up()
             return
-        lv = self.query_one("#entities-list", ListView)
+        lv_id = "#releases-list" if self._pane == "releases" else "#entities-list"
+        lv = self.query_one(lv_id, ListView)
         if hasattr(lv, "action_cursor_up"):
             lv.action_cursor_up()
 
@@ -601,6 +677,12 @@ class MetricScreen(BaseScreen):
         child = self.query_one("#entities-list", ListView).highlighted_child
         if isinstance(child, EntityAssocRow):
             return child.entity
+        return None
+
+    def _highlighted_release(self) -> Optional[Release]:
+        child = self.query_one("#releases-list", ListView).highlighted_child
+        if isinstance(child, ReleaseAssocRow):
+            return child.release
         return None
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
@@ -658,6 +740,25 @@ class MetricScreen(BaseScreen):
         if not self._loaded:
             self.notify("Press r to load entities first", severity="warning")
             return
+        open_fn = getattr(self.app, "open_child_view", None)
+        if self._pane == "releases":
+            release = self._highlighted_release()
+            if release is None:
+                self.notify("No release highlighted", severity="warning")
+                return
+            if open_fn is None:
+                self.notify("Host cannot open child views", severity="error")
+                return
+            if hasattr(self.app, "remember_label"):
+                self.app.remember_label(release.id, release.label or release.id)
+            open_fn(
+                "release",
+                context=focus_replace_context(
+                    self._parent_overrides, release=[release.id]
+                ),
+                description=release.label or release.id,
+            )
+            return
         entity = self._highlighted_entity()
         if entity is None:
             self.notify("No entity highlighted", severity="warning")
@@ -670,7 +771,6 @@ class MetricScreen(BaseScreen):
         if callable(drill_fn) and metric_ids:
             drill_fn(metric_ids=metric_ids, entity_ids=[entity.id])
             return
-        open_fn = getattr(self.app, "open_child_view", None)
         if open_fn is None:
             self.notify("Host cannot open child views", severity="error")
             return
@@ -715,6 +815,12 @@ class MetricScreen(BaseScreen):
     @on(ListView.Selected, "#entities-list")
     def on_entity_selected(self, event: ListView.Selected) -> None:
         if isinstance(event.item, EntityAssocRow):
+            self.action_confirm()
+
+    @on(ListView.Selected, "#releases-list")
+    def on_release_selected(self, event: ListView.Selected) -> None:
+        if isinstance(event.item, ReleaseAssocRow):
+            self._pane = "releases"
             self.action_confirm()
 
     @on(ListView.Highlighted, "#entities-list")
@@ -773,6 +879,28 @@ class MetricScreen(BaseScreen):
                 )
             )
 
+    def _show_releases(self, releases: list[Release]) -> None:
+        self._releases = list(releases)
+        rel_list = self.query_one("#releases-list", ListView)
+        rel_list.clear()
+        if not releases:
+            rel_list.append(
+                ListItem(
+                    Label(
+                        "[dim](no releases on recent observations)[/]",
+                        markup=True,
+                    )
+                )
+            )
+        else:
+            for release in releases:
+                if hasattr(self.app, "remember_label"):
+                    self.app.remember_label(
+                        release.id, release.label or release.id
+                    )
+                rel_list.append(ReleaseAssocRow(release))
+        self._refresh_tabs()
+
     def _update_status(self, query: str | None) -> None:
         status = self.query_one("#metric-status", Static)
         extra = "+" if self.has_more else ""
@@ -786,13 +914,14 @@ class MetricScreen(BaseScreen):
         if query:
             bits.append(f"“{query}”")
         qbit = (" · " + " · ".join(bits)) if bits else ""
+        rel_bit = f" · {len(self._releases)} releases"
         if self._entities:
             status.update(
                 f"{len(self._entities)}{extra} "
-                f"entit{'y' if len(self._entities) == 1 else 'ies'}{qbit}"
+                f"entit{'y' if len(self._entities) == 1 else 'ies'}{qbit}{rel_bit}"
             )
         else:
-            status.update(f"No entities{qbit}")
+            status.update(f"No entities{qbit}{rel_bit}")
         self._refresh_tabs()
 
     def _with_client_cache(self, refresh: bool, fn, /, *args, **kwargs):
@@ -823,7 +952,7 @@ class MetricScreen(BaseScreen):
         fetch_limit = page_fetch_limit(ASSOCIATES_PAGE)
         try:
             if reset_meta or not self._metric_meta_loaded:
-                metric, raw, taxonomies = await asyncio.gather(
+                metric, raw, taxonomies, releases = await asyncio.gather(
                     asyncio.to_thread(
                         self._with_client_cache,
                         refresh,
@@ -848,6 +977,14 @@ class MetricScreen(BaseScreen):
                         TAXONOMIES_PAGE,
                         0,
                     ),
+                    asyncio.to_thread(
+                        self._with_client_cache,
+                        refresh,
+                        collect_associated_releases,
+                        self.client,
+                        metric=[metric_id],
+                        limit=RELEASES_PAGE,
+                    ),
                 )
                 if metric_id != self._metric_id:
                     self.loading_more = False
@@ -871,6 +1008,7 @@ class MetricScreen(BaseScreen):
                     metric=metric,
                     taxonomies=self._taxonomies,
                 )
+                self._show_releases(list(releases or []))
                 self._metric_meta_loaded = True
             else:
                 raw = await asyncio.to_thread(
@@ -914,16 +1052,29 @@ METRIC_VIEW = register(
         name="Metric",
         description=(
             "Inspect a focused metric (description, variants, taxonomies, "
-            "covered entities). Idle until load (r); / searches entities; "
-            "j/k loads more at the end of the list."
+            "covered entities, and releases). Idle until load (r); / searches "
+            "entities; j/k loads more at the end of the list."
         ),
         create_screen=create_metric_screen,
         arguments=(),
         bindings=(
-            ActionBinding("r", "load", "Load metric details and covered entities"),
+            ActionBinding(
+                "r",
+                "load",
+                "Load metric details, covered entities, and releases",
+            ),
             ActionBinding("/", "focus_filter", "Search entities for this metric"),
-            ActionBinding("j / k", "cursor", "Move in entities list (loads more at end)"),
-            ActionBinding("enter", "confirm", "Open entity view for highlighted row"),
+            ActionBinding(
+                "tab",
+                "cycle_pane",
+                "Switch definition / entities / releases",
+            ),
+            ActionBinding("j / k", "cursor", "Move in the active list"),
+            ActionBinding(
+                "enter",
+                "confirm",
+                "Open chart for entity, or open highlighted release",
+            ),
             ActionBinding(
                 "a",
                 "collect_self",

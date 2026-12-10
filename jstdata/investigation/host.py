@@ -4643,7 +4643,23 @@ class InvestigationHost(App):
             finally:
                 reset_default_actor(token)
 
-        open_panel(context=context, dispatch=_dispatch, app_dir=self.app_dir)
+        def _propose(text, on_progress, should_cancel):
+            from .assistant_propose import propose_from_utterance
+
+            return propose_from_utterance(
+                text,
+                client=self.client,
+                app_dir=self.app_dir,
+                on_progress=on_progress,
+                should_cancel=should_cancel,
+            )
+
+        open_panel(
+            context=context,
+            dispatch=_dispatch,
+            propose=_propose,
+            app_dir=self.app_dir,
+        )
         debug_log("open_assistant panel opened", app_dir=self.app_dir)
 
     def on_assistant_panel_closed(self, event) -> None:  # noqa: ANN001
@@ -4705,7 +4721,47 @@ class InvestigationHost(App):
             note_id = (result.data or {}).get("note_id", "?")
             self._show_notes_screen()
             return f"Note {note_id} saved"
+        if kind == "query.propose":
+            return self._accept_query_propose(op)
+        if kind == "release.propose":
+            return self._accept_release_propose(op)
         raise OperationError(f"Unsupported assistant op {kind!r}")
+
+    def _accept_query_propose(self, op: dict) -> str:
+        from ..ops.result import OperationError
+
+        metrics = [str(m) for m in (op.get("metric") or []) if m]
+        entities = [str(e) for e in (op.get("entity") or []) if e]
+        if not metrics or not entities:
+            raise OperationError("Proposal missing metric/entity ids.")
+        labels = op.get("labels") if isinstance(op.get("labels"), dict) else {}
+        for rid, lab in labels.items():
+            if rid and lab:
+                self.remember_label(str(rid), str(lab))
+        title = (op.get("title") or "").strip() or None
+        self.open_research_from_pair(
+            metric_ids=metrics,
+            entity_ids=entities,
+            name=title,
+        )
+        kind = "multi_metric" if len(metrics) > 1 else "time_series"
+        # open_research_from_pair already opens time_series; reopen if multi.
+        if kind == "multi_metric" and self.investigation is not None:
+            # Find the query we just added (highest id matching name/metrics).
+            qid = max(self.investigation.queries)
+            self.open_research_table_tab(kind="multi_metric", query_id=qid)
+        return f"Opened query ({len(metrics)} metrics × {len(entities)} entities)"
+
+    def _accept_release_propose(self, op: dict) -> str:
+        from ..ops.result import OperationError
+
+        rid = str(op.get("release_id") or "").strip()
+        if not rid:
+            raise OperationError("Proposal missing release_id.")
+        label = str(op.get("label") or op.get("title") or rid)
+        self.remember_label(rid, label)
+        self._open_data_resource("release", rid, label)
+        return f"Opened release {label}"
 
     def open_history_event(self, event_id: str) -> None:
         from .artifact_modal import ArtifactModal

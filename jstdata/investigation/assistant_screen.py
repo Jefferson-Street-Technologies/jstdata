@@ -1,7 +1,7 @@
 """Footer Research assistant — small bottom bar, not a ModalScreen.
 
 Opened via ``:`` (cycles with the command palette) or Shift+A.
-Streams llama.cpp tokens into the reply strip; Esc closes / cancels.
+Natural language → visible catalog search → propose query/release → Enter accept.
 
 Critical: never assign ``self._context`` — Textual MessagePump uses
 ``_context()`` as a context-manager factory.
@@ -36,13 +36,13 @@ class AssistantInput(Input):
 
 
 class AssistantPanel(Vertical):
-    """Collapsible footer assistant: input + streaming reply."""
+    """Collapsible footer assistant: input + streaming / propose reply."""
 
     DEFAULT_CSS = """
     AssistantPanel {
         display: none;
         height: auto;
-        max-height: 12;
+        max-height: 14;
         width: 100%;
         background: #0c1210;
         border-top: solid #4ade80;
@@ -70,7 +70,7 @@ class AssistantPanel(Vertical):
     #asst-reply {
         color: #c8c8c8;
         height: auto;
-        max-height: 5;
+        max-height: 8;
         margin-bottom: 0;
     }
     #asst-input {
@@ -99,11 +99,19 @@ class AssistantPanel(Vertical):
         # NOT self._context — reserved by Textual MessagePump.
         self._assistant_context: dict[str, Any] = {}
         self._dispatch: Optional[Callable[[dict[str, Any]], str]] = None
+        self._propose: Optional[
+            Callable[
+                [str, Callable[[str], None], Callable[[], bool]],
+                dict[str, Any],
+            ]
+        ] = None
         self._app_dir: Any = None
         self._busy = False
         self._thread: threading.Thread | None = None
         self._cancel = threading.Event()
         self._stream_buf = ""
+        self._pending: Optional[dict[str, Any]] = None
+        self._progress_lines: list[str] = []
 
     @property
     def is_open(self) -> bool:
@@ -113,12 +121,12 @@ class AssistantPanel(Vertical):
         with Horizontal(id="asst-title-row"):
             yield Label("Assistant", id="asst-title")
             yield Label(
-                "Enter send · : commands · Esc close",
+                "Enter send/accept · : commands · Esc close",
                 id="asst-keys",
             )
         yield Static("", id="asst-reply", markup=True)
         inp = AssistantInput(
-            placeholder="Ask for a research operation…",
+            placeholder="Ask for a research rundown or filing…",
             id="asst-input",
         )
         inp.can_focus = False
@@ -129,12 +137,20 @@ class AssistantPanel(Vertical):
         *,
         context: Optional[dict[str, Any]] = None,
         dispatch: Optional[Callable[[dict[str, Any]], str]] = None,
+        propose: Optional[
+            Callable[
+                [str, Callable[[str], None], Callable[[], bool]],
+                dict[str, Any],
+            ]
+        ] = None,
         app_dir: Optional[Any] = None,
     ) -> None:
         self._assistant_context = dict(context or {})
         self._dispatch = dispatch
+        self._propose = propose
         self._app_dir = app_dir
         self._cancel.clear()
+        self._pending = None
         self.add_class("-open")
         try:
             status = self._status_line()
@@ -151,6 +167,7 @@ class AssistantPanel(Vertical):
         if cancel_work:
             self._cancel.set()
             self._busy = False
+        self._pending = None
         try:
             inp = self.query_one("#asst-input", Input)
             inp.value = ""
@@ -175,11 +192,11 @@ class AssistantPanel(Vertical):
             info = setup_status(app_dir=self._app_dir)
             if info.get("runtime_ready"):
                 return (
-                    "[dim]Qwen ready — add-to-query / open-table / note "
-                    "(or paste JSON).[/]"
+                    "[dim]Ask for a rundown or filing — I'll search, "
+                    "propose metrics×entities or a release, Enter accepts.[/]"
                 )
             return (
-                "[dim]Model not installed — JSON ops still work. "
+                "[dim]Model not installed — paste JSON ops still work. "
                 "Run `jst assistant setup`.[/]"
             )
         except Exception:  # noqa: BLE001
@@ -193,64 +210,67 @@ class AssistantPanel(Vertical):
     def action_submit(self) -> None:
         text = self.query_one("#asst-input", Input).value.strip()
         reply = self.query_one("#asst-reply", Static)
+
+        # Accept pending proposal with empty Enter / yes.
+        if self._pending is not None and (
+            not text or text.lower() in {"y", "yes", "ok", "accept"}
+        ):
+            self.query_one("#asst-input", Input).value = ""
+            self._accept_pending()
+            return
+
         if not text:
-            reply.update("[dim]Type an instruction first.[/]")
+            if self._pending is not None:
+                reply.update(
+                    "[dim]Enter accept · type a new ask to revise · Esc dismiss[/]"
+                )
+            else:
+                reply.update("[dim]Type an instruction first.[/]")
             return
         if self._busy:
             reply.update("[yellow]Still working… Esc cancels.[/]")
             return
 
+        # Explicit JSON still supported (ops / propose).
         if text.startswith("{"):
             from .local_llm import validate_assistant_op
 
             self.query_one("#asst-input", Input).value = ""
+            self._pending = None
             self._finish_op(validate_assistant_op(text))
             return
 
-        from .local_llm import model_available, resolve_llama_cli
-
-        ready = model_available(app_dir=self._app_dir) and (
-            resolve_llama_cli(app_dir=self._app_dir) is not None
-        )
-        if not ready:
+        # Natural language → propose pipeline (search + optional local model).
+        if self._propose is None:
             self.query_one("#asst-input", Input).value = ""
             self._finish_op(
                 {
                     "op": "unavailable",
-                    "message": (
-                        "Local model not ready. Run `jst assistant setup`, "
-                        'or paste JSON like {"op":"note.add","text":"…"}.'
-                    ),
+                    "message": "Propose pipeline not wired on this host.",
                 }
             )
             return
 
         self._busy = True
         self._cancel.clear()
-        self._stream_buf = ""
+        self._pending = None
+        self._progress_lines = []
         self.query_one("#asst-input", Input).value = ""
-        reply.update("[dim]…[/]")
-
+        reply.update("[dim]Starting…[/]")
         user_text = text
 
         def _work() -> None:
-            debug_log("AssistantPanel.stream start", app_dir=self._app_dir)
+            debug_log("AssistantPanel.propose start", app_dir=self._app_dir)
             try:
-                from .local_llm import stream_json_op
-
-                op = stream_json_op(
+                assert self._propose is not None
+                op = self._propose(
                     user_text,
-                    context=self._assistant_context,
-                    app_dir=self._app_dir,
-                    auto_setup=False,
-                    on_delta=lambda chunk: self.app.call_from_thread(
-                        self._on_delta, chunk
-                    ),
-                    should_cancel=lambda: self._cancel.is_set(),
+                    lambda msg: self.app.call_from_thread(self._on_progress, msg),
+                    lambda: self._cancel.is_set(),
                 )
             except Exception as exc:  # noqa: BLE001
                 debug_exception(
-                    "AssistantPanel.stream failed",
+                    "AssistantPanel.propose failed",
                     exc,
                     app_dir=self._app_dir,
                 )
@@ -260,7 +280,7 @@ class AssistantPanel(Vertical):
                 self.app.call_from_thread(self._on_cancelled)
                 return
             debug_log(
-                "AssistantPanel.stream done",
+                "AssistantPanel.propose done",
                 app_dir=self._app_dir,
                 op=op.get("op") if isinstance(op, dict) else type(op),
             )
@@ -271,14 +291,14 @@ class AssistantPanel(Vertical):
         )
         self._thread.start()
 
-    def _on_delta(self, chunk: str) -> None:
+    def _on_progress(self, message: str) -> None:
         if not self.is_mounted or not self.is_open or self._cancel.is_set():
             return
-        self._stream_buf += chunk
-        # Show a compact trailing window so the footer stays small.
-        shown = self._stream_buf[-400:]
-        safe = shown.replace("[", "\\[")
-        self.query_one("#asst-reply", Static).update(f"[dim]{safe}[/]")
+        self._progress_lines.append(message)
+        # Keep a short trailing log so the footer stays readable.
+        tail = self._progress_lines[-6:]
+        body = "\n".join(f"[dim]→ {line}[/]" for line in tail)
+        self.query_one("#asst-reply", Static).update(body)
 
     def _on_cancelled(self) -> None:
         self._busy = False
@@ -298,6 +318,31 @@ class AssistantPanel(Vertical):
             return
         self._finish_op(op)
 
+    def _accept_pending(self) -> None:
+        op = self._pending
+        self._pending = None
+        if op is None:
+            return
+        if self._dispatch is None:
+            self.query_one("#asst-reply", Static).update(
+                f"[dim]No dispatch:[/] {op}"
+            )
+            return
+        try:
+            message = self._dispatch(op)
+        except Exception as exc:  # noqa: BLE001
+            debug_exception(
+                "AssistantPanel.accept failed",
+                exc,
+                app_dir=self._app_dir,
+            )
+            self.query_one("#asst-reply", Static).update(f"[red]{exc}[/]")
+            return
+        safe = str(message).replace("[", "\\[")
+        self.query_one("#asst-reply", Static).update(
+            f"[green]{safe}[/]\n[dim]op={op.get('op')}[/]"
+        )
+
     def _finish_op(self, op: dict[str, Any]) -> None:
         reply = self.query_one("#asst-reply", Static)
         kind = op.get("op")
@@ -305,6 +350,13 @@ class AssistantPanel(Vertical):
             msg = str(op.get("message", kind)).replace("[", "\\[")
             reply.update(f"[yellow]{msg}[/]")
             return
+        if kind in ("query.propose", "release.propose"):
+            from .assistant_propose import format_proposal
+
+            self._pending = op
+            reply.update(format_proposal(op))
+            return
+        # Immediate ops (legacy JSON path).
         if self._dispatch is None:
             reply.update(f"[dim]Validated op:[/] {op}")
             return

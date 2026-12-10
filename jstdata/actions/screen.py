@@ -313,9 +313,15 @@ class BaseScreen(Screen):
         context: dict,
         dispatch,
         app_dir,
+        propose=None,
     ) -> None:
         panel = self.query_one("#assistant-panel", AssistantPanel)
-        panel.open_panel(context=context, dispatch=dispatch, app_dir=app_dir)
+        panel.open_panel(
+            context=context,
+            dispatch=dispatch,
+            propose=propose,
+            app_dir=app_dir,
+        )
         self.refresh_assistant_chrome()
 
     def action_shell_escape(self) -> None:

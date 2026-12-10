@@ -46,12 +46,14 @@ _SCREENS = {
         'with metrics/entities. "Q" jumps queries; "/" searches.'
     ),
     "MetricScreen": (
-        'Tab switches Entities / Definition. "Enter" on an entity opens a draft '
-        'chart. "f" filters; "a" adds this metric to the workspace.'
+        'Tab switches Definition / Entities / Releases. "Enter" on an entity opens '
+        'a draft chart; on a release opens that filing. "f" filters; "a" adds this '
+        'metric to the workspace.'
     ),
     "EntityScreen": (
-        'Tab switches Metrics / Relationships. "Enter" on a metric opens a draft '
-        'chart. "f" filters metrics; "a" adds this entity to the workspace.'
+        'Tab switches Metrics / Relationships / Releases. "Enter" on a metric opens '
+        'a draft chart; on a release opens that filing. "f" filters metrics; "a" '
+        'adds this entity to the workspace.'
     ),
     "MetricsScreen": (
         'Press "r" to load metrics. "Space" collects; "Enter" opens one.'
