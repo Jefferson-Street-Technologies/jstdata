@@ -1,4 +1,4 @@
-"""Thin Milestone 4: research table tab + Session notes."""
+"""Research analytical tabs + Session notes."""
 
 from __future__ import annotations
 
@@ -10,20 +10,13 @@ from jstdata.investigation.session_store import save_session
 from jstdata.investigation.shell.tabs import ShellTabState
 
 
-def test_research_table_is_default_landing():
+def test_research_overview_is_default_landing():
     state = ShellTabState()
-    state.ensure_research_overview()
-    table = state.ensure_research_table()
-    assert table.kind == "table"
-    assert state.active_id("research") == "research-table"
-    order, labels, active = state.pane_order_labels() if False else (
-        [t.id for t in state.list_minors("research")],
-        {t.id: t.label for t in state.list_minors("research")},
-        state.active_id("research"),
-    )
-    assert "research-table" in order
-    assert labels["research-table"] == "Table"
-    assert active == "research-table"
+    overview = state.ensure_research_overview()
+    assert overview.kind == "overview"
+    assert state.active_id("research") == "research-overview"
+    # Analytical tables are added per config, not as a sticky empty Table.
+    assert not any(t.kind == "table" for t in state.list_minors("research"))
 
 
 def test_session_note_round_trip(tmp_path: Path):

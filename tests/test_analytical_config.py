@@ -1,8 +1,9 @@
-"""AnalyticalConfig schema, hard-block compatibility, Note observation cites."""
+"""AnalyticalConfig schema, query-bound population, hard-block, matrix shapes."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,13 +12,15 @@ import pytest
 from jstdata.investigation import (
     AnalyticalConfig,
     ObservationCite,
+    build_period_matrix,
     check_series_compatibility,
     create_investigation,
     explain_block,
     load_session,
+    resolve_population,
     save_session,
 )
-from jstdata.investigation.model import InvestigationError, Workspace
+from jstdata.investigation.model import InvestigationError, Query
 from jstdata.investigation.session import Note
 
 
@@ -27,6 +30,7 @@ class _SeriesMeta:
     frequency: str | None = None
     units: str | None = None
     metric_id: str | None = None
+    entities: list | None = None
 
 
 def _ts(
@@ -35,18 +39,34 @@ def _ts(
     frequency: str | None,
     units: str | None,
     metric_id: str | None,
+    entity_ids: list[str] | None = None,
+    observations: list | None = None,
 ):
+    entities = [
+        SimpleNamespace(id=eid, label=eid) for eid in (entity_ids or [])
+    ]
     return SimpleNamespace(
         series=_SeriesMeta(
             id=series_id,
             frequency=frequency,
             units=units,
             metric_id=metric_id,
-        )
+            entities=entities,
+        ),
+        observations=observations or [],
     )
 
 
-def test_analytical_config_round_trip(tmp_path: Path):
+def _obs(day: str, value: float):
+    ts = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+    return SimpleNamespace(
+        observation_timestamp=ts,
+        release_timestamp=ts,
+        value=value,
+    )
+
+
+def test_analytical_config_requires_query_id(tmp_path: Path):
     create_investigation(
         "ac-demo",
         title="AC demo",
@@ -55,22 +75,65 @@ def test_analytical_config_round_trip(tmp_path: Path):
         open_tui=False,
     )
     session = load_session("ac-demo", app_dir=tmp_path)
-    session.workspace = Workspace(
+    with pytest.raises(InvestigationError, match="named query"):
+        session.ensure_cross_section_table(config_id="research-table")
+
+    session.queries[1] = Query(
+        id=1,
+        name="GDP",
         metric=["gdp"],
         entity=["united-states", "china"],
         frequency="quarterly",
     )
-    cfg = session.ensure_cross_section_table(config_id="research-table")
+    cfg = session.ensure_analytical_config(
+        kind="cross_section", query_id=1, config_id="ac-1"
+    )
+    assert cfg.query_id == 1
     assert cfg.kind == "cross_section"
     assert cfg.metric == ["gdp"]
     save_session(session, app_dir=tmp_path)
 
     again = load_session("ac-demo", app_dir=tmp_path)
-    assert "research-table" in again.analytical_configs
-    loaded = again.analytical_configs["research-table"]
-    assert loaded.kind == "cross_section"
+    loaded = again.analytical_configs["ac-1"]
+    assert loaded.query_id == 1
     assert loaded.entity == ["united-states", "china"]
     assert loaded.frequency == "quarterly"
+
+
+def test_from_dict_requires_query_id():
+    with pytest.raises(InvestigationError, match="query_id"):
+        AnalyticalConfig.from_dict(
+            {"id": "x", "kind": "cross_section", "metric": ["gdp"]}
+        )
+
+
+def test_resolve_population_from_query():
+    query = Query(
+        id=3,
+        name="Macro",
+        metric=["gdp", "cpi"],
+        entity=["united-states", "china", "japan"],
+    )
+    cfg = AnalyticalConfig.from_query(
+        "ac-ts",
+        query,
+        kind="time_series",
+    )
+    pop = resolve_population(cfg, query)
+    assert pop.metric == ["gdp"]  # time_series clamps to one
+    assert pop.entity == ["united-states", "china", "japan"]
+
+    cfg_mm = AnalyticalConfig.from_query("ac-mm", query, kind="multi_metric")
+    pop_mm = resolve_population(cfg_mm, query)
+    assert pop_mm.entity == ["united-states"]
+    assert pop_mm.metric == ["gdp", "cpi"]
+
+    # Subset on config keeps only members present on the query.
+    cfg.metric = ["cpi"]
+    cfg.entity = ["japan", "missing"]
+    pop2 = resolve_population(cfg, query)
+    assert pop2.metric == ["cpi"]
+    assert pop2.entity == ["japan"]
 
 
 def test_analytical_config_kind_constraints():
@@ -78,12 +141,14 @@ def test_analytical_config_kind_constraints():
         AnalyticalConfig(
             id="bad-ts",
             kind="time_series",
+            query_id=1,
             metric=["a", "b"],
         ).validate()
     with pytest.raises(InvestigationError, match="multi_metric"):
         AnalyticalConfig(
             id="bad-mm",
             kind="multi_metric",
+            query_id=1,
             entity=["us", "cn"],
         ).validate()
 
@@ -148,23 +213,73 @@ def test_units_may_differ_across_metrics():
     assert report.ok
 
 
-def test_config_required_frequency():
-    cfg = AnalyticalConfig(
-        id="cs",
-        kind="cross_section",
-        frequency="quarterly",
-    )
+def test_build_period_matrix_time_series_shape():
     rows = [
         _ts(
-            series_id="s1",
-            frequency="monthly",
+            series_id="s-us",
+            frequency="quarterly",
             units="USD",
             metric_id="gdp",
+            entity_ids=["united-states"],
+            observations=[
+                _obs("2024-01-01", 1.0),
+                _obs("2024-04-01", 1.1),
+                _obs("2024-07-01", 1.2),
+            ],
+        ),
+        _ts(
+            series_id="s-cn",
+            frequency="quarterly",
+            units="USD",
+            metric_id="gdp",
+            entity_ids=["china"],
+            observations=[
+                _obs("2024-01-01", 2.0),
+                _obs("2024-04-01", 2.1),
+            ],
         ),
     ]
-    report = check_series_compatibility(rows, config=cfg)
-    assert report.blocked
-    assert any(i.code == "frequency_mismatch" for i in report.issues)
+    periods, values = build_period_matrix(
+        rows,
+        column_ids=["united-states", "china"],
+        column_mode="entity",
+        max_periods=24,
+    )
+    assert "2024-01-01" in periods
+    assert "2024-07-01" in periods
+    assert values["2024-01-01"]["united-states"] == 1.0
+    assert values["2024-04-01"]["china"] == 2.1
+    assert values["2024-07-01"].get("china") is None
+
+
+def test_build_period_matrix_multi_metric_shape():
+    rows = [
+        _ts(
+            series_id="s-gdp",
+            frequency="quarterly",
+            units="USD",
+            metric_id="gdp",
+            entity_ids=["united-states"],
+            observations=[_obs("2024-01-01", 10.0)],
+        ),
+        _ts(
+            series_id="s-cpi",
+            frequency="quarterly",
+            units="index",
+            metric_id="cpi",
+            entity_ids=["united-states"],
+            observations=[_obs("2024-01-01", 100.0)],
+        ),
+    ]
+    periods, values = build_period_matrix(
+        rows,
+        column_ids=["gdp", "cpi"],
+        column_mode="metric",
+        max_periods=8,
+    )
+    assert periods == ["2024-01-01"]
+    assert values["2024-01-01"]["gdp"] == 10.0
+    assert values["2024-01-01"]["cpi"] == 100.0
 
 
 def test_note_observation_cites_round_trip(tmp_path: Path):

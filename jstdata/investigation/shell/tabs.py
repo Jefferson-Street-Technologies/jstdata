@@ -149,7 +149,7 @@ class ShellTabState:
         if idx is None:
             return None
         removed = tabs.pop(idx)
-        if removed.kind in {"hub", "overview", "table"} and not any(
+        if removed.kind in {"hub", "overview"} and not any(
             t.kind == removed.kind for t in tabs
         ):
             # Never leave Data/Research without sticky landing tabs.
@@ -164,8 +164,6 @@ class ShellTabState:
                         kind="overview",
                     ),
                 )
-            else:
-                self.ensure_research_table()
         if self.active_minor[key] == tab_id:
             if tabs:
                 pick = tabs[min(idx, len(tabs) - 1)]

@@ -311,24 +311,60 @@ class Session:
             n += 1
         return f"ac-{n}"
 
+    def ensure_analytical_config(
+        self,
+        *,
+        kind: str = "cross_section",
+        query_id: int,
+        config_id: Optional[str] = None,
+        sort_by: Optional[str] = "value",
+    ) -> AnalyticalConfig:
+        """Create or return an AnalyticalConfig bound to a named query."""
+        if query_id not in self.queries:
+            raise InvestigationError(
+                f"Query {query_id} not found; add metrics/entities to a "
+                "named query before opening an analytical table."
+            )
+        query = self.queries[query_id]
+        if config_id is None:
+            config_id = self.next_analytical_config_id()
+        existing = self.analytical_configs.get(config_id)
+        if existing is not None:
+            if existing.query_id != query_id or existing.kind != kind:
+                existing.query_id = query_id
+                existing.kind = kind  # type: ignore[assignment]
+                existing.validate()
+            return existing
+        cfg = AnalyticalConfig.from_query(
+            config_id,
+            query,
+            kind=kind,  # type: ignore[arg-type]
+            sort_by=sort_by,
+        )
+        self.analytical_configs[config_id] = cfg
+        return cfg
+
     def ensure_cross_section_table(
         self,
         *,
         config_id: str = "research-table",
         sort_by: Optional[str] = "value",
+        query_id: Optional[int] = None,
     ) -> AnalyticalConfig:
-        existing = self.analytical_configs.get(config_id)
-        if existing is not None:
-            return existing
-        cfg = AnalyticalConfig.from_workspace(
-            config_id,
-            self.workspace,
+        """Back-compat: cross_section config for ``query_id`` (required)."""
+        if query_id is None:
+            if self.queries:
+                query_id = min(self.queries)
+            else:
+                raise InvestigationError(
+                    "No named query available for analytical table."
+                )
+        return self.ensure_analytical_config(
             kind="cross_section",
-            name="Table",
+            query_id=query_id,
+            config_id=config_id,
             sort_by=sort_by,
         )
-        self.analytical_configs[config_id] = cfg
-        return cfg
 
     def to_investigation(self) -> Investigation:
         """Adapter for host / ops that still consume Investigation."""

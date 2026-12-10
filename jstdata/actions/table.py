@@ -19,10 +19,15 @@ from textual.widgets import Label, ListItem, ListView, Static
 from ..client import JSTDataClient
 from ..investigation.analytical import (
     AnalyticalConfig,
+    AnalyticalKind,
+    Population,
+    build_period_matrix,
     check_series_compatibility,
     explain_block,
+    resolve_population,
 )
 from ..investigation.model import (
+    Query,
     ResearchContext,
     Workspace,
     focus_replace_context,
@@ -223,6 +228,8 @@ class TableScreen(BaseScreen):
         input_context: Optional[ResearchContext] = None,
         sort_by: Optional[str] = None,
         config_id: Optional[str] = None,
+        kind: Optional[str] = None,
+        query_id: Optional[int] = None,
         **kwargs,
     ) -> None:
         super().__init__()
@@ -231,8 +238,16 @@ class TableScreen(BaseScreen):
         self._input_context = input_context
         self.sort_by = sort_by if sort_by in (None, "id", "value") else None
         self.config_id = config_id
+        self.kind: AnalyticalKind = (
+            kind
+            if kind in {"cross_section", "time_series", "multi_metric"}
+            else "cross_section"
+        )  # type: ignore[assignment]
+        self.query_id = int(query_id) if query_id is not None else None
         self._rows: list[TableRow] = []
-        self._metric_ids: list[str] = []
+        self._metric_ids: list[str] = []  # column ids (metrics or entities)
+        self._row_axis: str = "entity"  # entity | period
+        self._col_axis: str = "metric"  # metric | entity
         self._loaded = False
         self._blocked: bool = False
         self._block_message: str = ""
@@ -253,18 +268,39 @@ class TableScreen(BaseScreen):
             except Exception:
                 cfg = None
             if isinstance(cfg, AnalyticalConfig):
+                self.kind = cfg.kind
+                self.query_id = cfg.query_id
                 return cfg
-        if self.config_id:
-            return AnalyticalConfig.from_workspace(
-                self.config_id,
-                self.workspace,
-                kind="cross_section",
-                sort_by=self.sort_by,
-            )
+        return None
+
+    def _bound_query(self) -> Optional[Query]:
+        cfg = self._analytical_config()
+        qid = self.query_id or (cfg.query_id if cfg else None)
+        fn = getattr(self.app, "analytical_query_for_table", None)
+        if callable(fn) and qid is not None:
+            try:
+                q = fn(qid)
+            except Exception:
+                q = None
+            if isinstance(q, Query):
+                return q
+        return None
+
+    def _population(self) -> Optional[Population]:
+        cfg = self._analytical_config()
+        query = self._bound_query()
+        if cfg is not None and query is not None:
+            try:
+                return resolve_population(cfg, query)
+            except Exception:
+                return None
         return None
 
     def _resolved_input_context(self) -> ResearchContext:
-        # Do not name this ``_context`` — Textual's MessagePump uses that.
+        # Prefer named-query population; fall back to Input Context / workspace.
+        pop = self._population()
+        if pop is not None and not pop.is_empty():
+            return pop.to_research_context()
         if self._input_context is not None:
             return self._input_context
         app_ctx = getattr(self.app, "input_context", None)
@@ -278,10 +314,22 @@ class TableScreen(BaseScreen):
         except Exception:
             return {}
 
+    def _header_title(self) -> str:
+        titles = {
+            "cross_section": "TABLE // CROSS-SECTION (LATEST)",
+            "time_series": "TABLE // TIME SERIES",
+            "multi_metric": "TABLE // MULTI-METRIC",
+        }
+        return titles.get(self.kind, "TABLE")
+
     def compose_body(self) -> ComposeResult:
         with Vertical(id="table-body"):
             with Vertical(classes="pane-container"):
-                yield Label("TABLE // LATEST", classes="pane-header", id="table-header")
+                yield Label(
+                    self._header_title(),
+                    classes="pane-header",
+                    id="table-header",
+                )
                 yield Static("", id="table-meta")
                 yield Static(
                     "Idle — press [bold]r[/bold] to load",
@@ -294,6 +342,14 @@ class TableScreen(BaseScreen):
 
     def on_mount(self) -> None:
         super().on_mount()
+        cfg = self._analytical_config()
+        if cfg is not None:
+            self.kind = cfg.kind
+            self.query_id = cfg.query_id
+        try:
+            self.query_one("#table-header", Label).update(self._header_title())
+        except Exception:
+            pass
         action = None
         inv = getattr(self.app, "investigation", None)
         active = getattr(self.app, "active", None)
@@ -330,7 +386,9 @@ class TableScreen(BaseScreen):
 
     def _render_idle_chrome(self) -> None:
         ctx = self._resolved_input_context()
-        bits = []
+        bits = [self.kind.replace("_", "-")]
+        if self.query_id is not None:
+            bits.append(f"query #{self.query_id}")
         if ctx.entity:
             bits.append(f"{len(ctx.entity)} ent")
         if ctx.metric:
@@ -339,14 +397,18 @@ class TableScreen(BaseScreen):
             bits.append(f"{len(ctx.series)} ser")
         if ctx.taxonomy:
             bits.append(f"tax {ctx.taxonomy}")
-        self.query_one("#table-meta", Static).update(
-            " · ".join(bits) if bits else "Input Context empty"
-        )
+        self.query_one("#table-meta", Static).update(" · ".join(bits))
         if not self._loaded:
-            cover = self._coverage_summary(ctx)
-            self.query_one("#table-status", Static).update(
-                f"Idle — press [bold]r[/bold] to load values · {cover}",
-            )
+            if self._bound_query() is None and self.config_id:
+                self.query_one("#table-status", Static).update(
+                    "No named query bound — open Table from Research + "
+                    "and pick a query"
+                )
+            else:
+                cover = self._coverage_summary(ctx)
+                self.query_one("#table-status", Static).update(
+                    f"Idle — press [bold]r[/bold] to load · {cover}",
+                )
             self.query_one("#focus-strip", Static).update("")
             self._clear_header_row()
 
@@ -411,45 +473,139 @@ class TableScreen(BaseScreen):
 
     @work(exclusive=True, group="table")
     async def load_table(self) -> None:
+        cfg = self._analytical_config()
+        if cfg is not None:
+            self.kind = cfg.kind
+            self.query_id = cfg.query_id
         ctx = self._resolved_input_context()
         status = self.query_one("#table-status", Static)
-        if ctx.is_empty() and not ctx.taxonomy:
-            status.update("Nothing to query — add metrics/entities via :search")
+        if self.config_id and self._bound_query() is None:
+            status.update(
+                "Named query required — add metrics/entities to a query first"
+            )
             return
+        if ctx.is_empty() and not ctx.taxonomy:
+            status.update(
+                "Nothing to query — add metrics/entities to the named query"
+            )
+            return
+        if self.kind == "time_series" and not ctx.metric:
+            status.update("Time series needs one metric on the query")
+            return
+        if self.kind == "multi_metric" and not ctx.entity:
+            status.update("Multi-metric needs one entity on the query")
+            return
+
         status.update("Loading values…")
-        kwargs: dict = {"tail": 1}
+        tail = 1
+        if self.kind in {"time_series", "multi_metric"}:
+            tail = cfg.history_tail if cfg else 24
+        kwargs: dict = {"tail": tail}
         if ctx.metric:
-            kwargs["metric"] = list(ctx.metric)
+            kwargs["metric"] = (
+                list(ctx.metric[:1])
+                if self.kind == "time_series"
+                else list(ctx.metric)
+            )
         if ctx.entity:
-            kwargs["entity"] = list(ctx.entity)
+            kwargs["entity"] = (
+                list(ctx.entity[:1])
+                if self.kind == "multi_metric"
+                else list(ctx.entity)
+            )
         if ctx.series:
             kwargs["series"] = list(ctx.series)
         if ctx.taxonomy:
             kwargs["taxonomy"] = ctx.taxonomy
-        if self.sort_by:
+        if ctx.frequency:
+            kwargs["frequency"] = ctx.frequency
+        if self.sort_by and self.kind == "cross_section":
             kwargs["sort_by"] = self.sort_by
         try:
             series_list = await asyncio.to_thread(self.client.query, **kwargs)
         except Exception as exc:
             status.update(f"Error: {exc}")
             return
-        cfg = self._analytical_config()
         report = check_series_compatibility(series_list, config=cfg)
         if report.blocked:
             self._show_blocked(explain_block(report))
             return
         self._clear_blocked_state()
-        self._rows, self._metric_ids = self._build_rows(series_list, ctx)
+        if self.kind == "cross_section":
+            self._row_axis = "entity"
+            self._col_axis = "metric"
+            self._rows, self._metric_ids = self._build_rows(series_list, ctx)
+        elif self.kind == "time_series":
+            self._row_axis = "period"
+            self._col_axis = "entity"
+            self._rows, self._metric_ids = self._build_period_rows(
+                series_list,
+                column_ids=list(ctx.entity),
+                column_mode="entity",
+                max_periods=tail,
+            )
+        else:
+            self._row_axis = "period"
+            self._col_axis = "metric"
+            self._rows, self._metric_ids = self._build_period_rows(
+                series_list,
+                column_ids=list(ctx.metric),
+                column_mode="metric",
+                max_periods=tail,
+            )
         self._loaded = True
         self._col_index = 0
         self._focus_mode = "row"
+        try:
+            self.query_one("#table-header", Label).update(self._header_title())
+        except Exception:
+            pass
         self._rebuild_list()
         self._refresh_focus_chrome()
         cover = self._coverage_summary(ctx)
         status.update(
-            f"{len(self._rows)} rows · {len(self._metric_ids)} metrics · {cover}"
+            f"{len(self._rows)} rows · {len(self._metric_ids)} cols · {cover}"
         )
         self.refresh_footer()
+
+    def _build_period_rows(
+        self,
+        series_list: list[TimeSeries],
+        *,
+        column_ids: list[str],
+        column_mode: str,
+        max_periods: int,
+    ) -> tuple[list[TableRow], list[str]]:
+        labels = self._labels()
+        periods, values = build_period_matrix(
+            series_list,
+            column_ids=column_ids,
+            column_mode=column_mode,  # type: ignore[arg-type]
+            max_periods=max_periods,
+        )
+        cols = list(column_ids) if column_ids else []
+        if not cols:
+            # Discover columns from values.
+            seen: list[str] = []
+            for bucket in values.values():
+                for cid in bucket:
+                    if cid not in seen:
+                        seen.append(cid)
+            cols = seen
+        rows: list[TableRow] = []
+        for period in periods:
+            bucket = values.get(period, {})
+            row = TableRow(
+                entity_id=period,
+                entity_label=period,
+                values={c: bucket.get(c) for c in cols},
+            )
+            rows.append(row)
+            if column_mode == "entity":
+                for c in cols:
+                    if c not in labels and hasattr(self.app, "remember_label"):
+                        pass
+        return rows, cols
 
     def _build_rows(
         self, series_list: list[TimeSeries], ctx: ResearchContext
@@ -519,8 +675,12 @@ class TableScreen(BaseScreen):
     def _rebuild_header_row(self) -> None:
         header = self.query_one("#col-header-row", Horizontal)
         header.remove_children()
+        row_label = "PERIOD" if self._row_axis == "period" else "ENTITY"
         header.mount(
-            Label(f"{'ENTITY':<{NAME_WIDTH}}", classes="cell cell-entity cell-head")
+            Label(
+                f"{row_label:<{NAME_WIDTH}}",
+                classes="cell cell-entity cell-head",
+            )
         )
         for i, mid in enumerate(self._metric_ids):
             classes = "cell cell-metric cell-head"
@@ -797,6 +957,8 @@ def create_table_screen(
     input_context=None,
     sort_by=None,
     config_id=None,
+    kind=None,
+    query_id=None,
     **kwargs,
 ):
     return TableScreen(
@@ -805,6 +967,8 @@ def create_table_screen(
         input_context=input_context,
         sort_by=sort_by,
         config_id=config_id,
+        kind=kind,
+        query_id=query_id,
     )
 
 
@@ -813,9 +977,8 @@ TABLE = register(
         id="table",
         name="Table",
         description=(
-            "Latest-value comparison over Input Context. Cheap /preview "
-            "coverage on open; /query only on r. Enter drills to entity, "
-            "metric, or release. Hard-blocks mixed frequency/units."
+            "Analytical table over a named query (cross_section, time_series, "
+            "or multi_metric). Hard-blocks mixed frequency/units. Press r to load."
         ),
         create_screen=create_table_screen,
         arguments=(
@@ -828,11 +991,22 @@ TABLE = register(
             ActionArgument(
                 name="config_id",
                 type="string",
-                description="Session AnalyticalConfig id (cross_section)",
+                description="Session AnalyticalConfig id",
+            ),
+            ActionArgument(
+                name="kind",
+                type="string",
+                description="cross_section | time_series | multi_metric",
+                choices=("cross_section", "time_series", "multi_metric"),
+            ),
+            ActionArgument(
+                name="query_id",
+                type="integer",
+                description="Named query id (population source)",
             ),
         ),
         bindings=(
-            ActionBinding("r", "load", "Load /query values for Input Context"),
+            ActionBinding("r", "load", "Load values for the bound named query"),
             ActionBinding("tab", "cycle_focus", "Toggle row vs column focus"),
             ActionBinding(
                 "h / l · ←/→ · j/k",

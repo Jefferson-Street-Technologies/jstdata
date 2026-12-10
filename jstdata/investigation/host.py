@@ -854,7 +854,7 @@ class InvestigationHost(App):
         self.shell_tabs = ShellTabState()
         self.shell_tabs.ensure_data_hub()
         self.shell_tabs.ensure_research_overview()
-        self.shell_tabs.ensure_research_table()
+        # Analytical table tabs are created per named-query config (not sticky).
         self._order: list[int] = []
         self._ws_order: list[int] = []
         # investigation_id → display title for tab chrome
@@ -3622,8 +3622,8 @@ class InvestigationHost(App):
             self._activate_minor_tab(self.shell_tabs.active_id("data"))
         elif typed == "research":
             self.shell_tabs.ensure_research_overview()
-            self.shell_tabs.ensure_research_table()
             self._sync_research_minors_from_actions()
+            self._sync_research_analytical_tabs()
             self._sync_research_note_tabs()
             self._activate_minor_tab(self.shell_tabs.active_id("research"))
         else:
@@ -3688,7 +3688,7 @@ class InvestigationHost(App):
 
         def _done(kind: object | None) -> None:
             if kind == "table":
-                self.open_research_table_tab()
+                self.open_research_analytical_flow()
             elif kind == "query":
                 self.open_research_query_tab()
             elif kind == "note":
@@ -3696,46 +3696,145 @@ class InvestigationHost(App):
 
         self.push_screen(ResearchNewTabModal(), _done)
 
-    def open_research_table_tab(self) -> None:
-        """Open/focus the sticky analytical Table minor tab."""
+    def open_research_analytical_flow(self) -> None:
+        """Kind picker → named query picker → open analytical config tab."""
+        from .research_new_tab import AnalyticalKindModal
+
+        def _kind_done(kind: object | None) -> None:
+            if kind not in {
+                "cross_section",
+                "time_series",
+                "multi_metric",
+            }:
+                return
+            self._pick_query_for_analytical(str(kind))
+
+        self.push_screen(AnalyticalKindModal(), _kind_done)
+
+    def _pick_query_for_analytical(self, kind: str) -> None:
+        from .research_new_tab import QueryPickModal
+
+        session = self._load_active_session()
+        queries: list[tuple[int, str, str]] = []
+        source = None
+        if session is not None:
+            source = session.queries
+        elif self.investigation is not None:
+            source = self.investigation.queries
+        if source:
+            for qid in sorted(source):
+                q = source[qid]
+                name = q.name or f"Query {qid}"
+                bits = []
+                if q.metric:
+                    bits.append(f"{len(q.metric)} met")
+                if q.entity:
+                    bits.append(f"{len(q.entity)} ent")
+                if q.series:
+                    bits.append(f"{len(q.series)} ser")
+                summary = " · ".join(bits) if bits else "(empty — add resources)"
+                queries.append((qid, name, summary))
+
+        labels = {
+            "cross_section": "cross-section",
+            "time_series": "time series",
+            "multi_metric": "multi-metric",
+        }
+        kind_label = labels.get(kind, kind)
+
+        def _query_done(query_id: object | None) -> None:
+            if query_id is None:
+                return
+            try:
+                self.open_research_table_tab(
+                    kind=kind, query_id=int(query_id)
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.notify(str(exc), severity="error")
+
+        self.push_screen(
+            QueryPickModal(queries, kind_label=kind_label),
+            _query_done,
+        )
+
+    def open_research_table_tab(
+        self,
+        *,
+        kind: str = "cross_section",
+        query_id: int | None = None,
+        config_id: str | None = None,
+    ) -> None:
+        """Open an analytical table minor tab bound to a named query."""
+        from .model import InvestigationError
         from .session_store import save_session
         from .shell import MinorTab
 
         self.shell_tabs.major = "research"
-        tab = self.shell_tabs.ensure_research_table()
-        self.shell_tabs.select_minor(tab.id, major="research")
-        config_id = "research-table"
         session = self._load_active_session()
-        if session is not None:
-            session.ensure_cross_section_table(
-                config_id=config_id, sort_by="value"
+        if session is None:
+            self.notify("No Session loaded", severity="error")
+            return
+        if query_id is None:
+            if not session.queries:
+                self.notify(
+                    "Create a named query and add metrics/entities first",
+                    severity="warning",
+                )
+                return
+            query_id = min(session.queries)
+        try:
+            cfg = session.ensure_analytical_config(
+                kind=kind,
+                query_id=query_id,
+                config_id=config_id,
+                sort_by="value",
             )
-            # Refresh metric/entity from live workspace.
-            cfg = session.analytical_configs[config_id]
-            cfg.metric = list(self.workspace.metric)
-            cfg.entity = list(self.workspace.entity)
-            cfg.series = list(self.workspace.series)
-            cfg.frequency = self.workspace.frequency
-            save_session(session, app_dir=self.app_dir)
+        except InvestigationError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        save_session(session, app_dir=self.app_dir)
+        query = session.queries.get(query_id)
+        label = cfg.display_label(query)
+        tab = MinorTab(
+            id=f"ac:{cfg.id}",
+            label=label,
+            kind="table",
+            payload={"config_id": cfg.id, "query_id": query_id, "kind": kind},
+        )
+        try:
+            self.shell_tabs.add_minor(tab, major="research", activate=True)
+        except ValueError:
+            # Cap reached or duplicate — focus existing.
+            self.shell_tabs.select_minor(tab.id, major="research")
         self.open_child_view(
             "table",
-            args={"sort_by": "value", "config_id": config_id},
-            description="Table",
+            args={
+                "sort_by": "value",
+                "config_id": cfg.id,
+                "kind": kind,
+                "query_id": query_id,
+            },
+            description=label,
         )
         self.refresh_shell_chrome()
 
     def analytical_config_for_table(self, config_id: str | None):
         """Return Session AnalyticalConfig for the Research table (or None)."""
         session = self._load_active_session()
-        if session is None:
+        if session is None or not config_id:
             return None
-        cid = config_id or "research-table"
-        existing = session.analytical_configs.get(cid)
-        if existing is not None:
-            return existing
-        return session.ensure_cross_section_table(
-            config_id=cid, sort_by="value"
-        )
+        return session.analytical_configs.get(config_id)
+
+    def analytical_query_for_table(self, query_id: int | None):
+        """Return the named Query bound to an analytical config."""
+        if query_id is None:
+            return None
+        session = self._load_active_session()
+        if session is not None and query_id in session.queries:
+            return session.queries[query_id]
+        if self.investigation is not None and query_id in self.investigation.queries:
+            return self.investigation.queries[query_id]
+        return None
 
     def open_research_query_tab(self) -> None:
         """Open a draft query chart workbench as a Research minor tab."""
@@ -3891,10 +3990,22 @@ class InvestigationHost(App):
             self.action_go_home()
             return
         if tab.kind == "table":
+            cid = tab.payload.get("config_id")
+            qid = tab.payload.get("query_id")
+            kind = tab.payload.get("kind") or "cross_section"
+            if not cid or qid is None:
+                # Legacy sticky Table with no query — start the picker flow.
+                self.open_research_analytical_flow()
+                return
             self.open_child_view(
                 "table",
-                args={"sort_by": "value"},
-                description="Table",
+                args={
+                    "sort_by": "value",
+                    "config_id": str(cid),
+                    "kind": str(kind),
+                    "query_id": int(qid),
+                },
+                description=tab.label,
             )
             return
         if tab.kind == "notes":
@@ -3966,7 +4077,6 @@ class InvestigationHost(App):
         from .shell import MinorTab
 
         self.shell_tabs.ensure_research_overview()
-        self.shell_tabs.ensure_research_table()
         if not self.investigation:
             return
         for action in self.investigation.actions.values():
@@ -3987,6 +4097,33 @@ class InvestigationHost(App):
                     label=str(label)[:28],
                     kind="query",
                     payload={"query_id": int(qid), "action_id": action.id},
+                ),
+                major="research",
+                activate=False,
+            )
+
+    def _sync_research_analytical_tabs(self) -> None:
+        """Ensure Session analytical configs appear as Research minor tabs."""
+        from .shell import MinorTab
+
+        session = self._load_active_session()
+        if session is None:
+            return
+        for cfg in session.analytical_configs.values():
+            if not isinstance(getattr(cfg, "query_id", None), int):
+                continue
+            query = session.queries.get(cfg.query_id)
+            label = cfg.display_label(query)
+            self.shell_tabs.add_minor(
+                MinorTab(
+                    id=f"ac:{cfg.id}",
+                    label=label,
+                    kind="table",
+                    payload={
+                        "config_id": cfg.id,
+                        "query_id": cfg.query_id,
+                        "kind": cfg.kind,
+                    },
                 ),
                 major="research",
                 activate=False,

@@ -42,8 +42,8 @@ _HOME = {
 
 _SCREENS = {
     "ResearchRootScreen": (
-        'Overview of this investigation. Click a sidebar query to open it, '
-        'or press "Q" then a digit to jump. "w" jumps workspace. "/" searches.'
+        'Overview. Press "N" for a new Research tab — Table needs a named query '
+        'with metrics/entities. "Q" jumps queries; "/" searches.'
     ),
     "MetricScreen": (
         'Tab switches Entities / Definition. "Enter" on an entity opens a draft '
@@ -65,8 +65,8 @@ _SCREENS = {
         '"Enter" or "p" plots this series. "m"/"e" open the parent metric or entity.'
     ),
     "TableScreen": (
-        'Press "r" to load values. Mixed frequency or units hard-block the table. '
-        '"Enter" on a cell opens the entity or metric.'
+        'Press "r" to load the named query. Population comes from the query, not '
+        'the workspace. Mixed frequency or units hard-block the table.'
     ),
     "NotesScreen": (
         'Press "n" for a new note. Cites are series/time filters, not value snapshots. '

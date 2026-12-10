@@ -3,6 +3,7 @@
 Milestone: 4 (continued)
 Status: approved defaults
 Date: 2026-04-09
+Updated: 2026-04-09 (query-bound population; vestigial workspace)
 
 ### Analytical configuration
 
@@ -14,7 +15,12 @@ Persist `analytical_configs` on the Session. Initial kinds:
 | `cross_section` | many entities · one+ metrics · one observation policy (default: latest) |
 | `multi_metric` | one entity · many metrics · many periods |
 
-Existing `table` action becomes the first renderer for `cross_section` (latest).
+**`query_id` is required.** Interactable metrics/entities must be added to a
+named query; the config resolves population from that query (optional subset
+lists on the config). The workspace remains in the app but is vestigial —
+Research tables do not read or write it.
+
+Existing `table` action renders all three kinds (args: `config_id`, `kind`).
 
 ### Compatibility (hard block)
 
