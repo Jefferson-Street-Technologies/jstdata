@@ -131,6 +131,7 @@ class Note:
     text: str = ""
     title: Optional[str] = None
     query_id: Optional[int] = None
+    analytical_config_id: Optional[str] = None
     series: list[str] = field(default_factory=list)
     from_: Optional[str] = None
     to: Optional[str] = None
@@ -158,6 +159,8 @@ class Note:
         data["text"] = self.text
         if self.query_id is not None:
             data["query_id"] = self.query_id
+        if self.analytical_config_id:
+            data["analytical_config_id"] = self.analytical_config_id
         if self.series:
             data["series"] = list(self.series)
         if self.from_ is not None:
@@ -228,11 +231,18 @@ class Note:
         source = data.get("source")
         if source is not None and not isinstance(source, str):
             raise InvestigationError(f"{label} source must be a string.")
+        ac_id = data.get("analytical_config_id")
+        if ac_id is not None and not isinstance(ac_id, str):
+            raise InvestigationError(
+                f"{label} analytical_config_id must be a string."
+            )
+        ac_id = _normalize_text(ac_id) if isinstance(ac_id, str) else None
         return cls(
             id=note_id,
             text=text,
             title=title,
             query_id=query_id,
+            analytical_config_id=ac_id,
             series=series,
             from_=start,
             to=end,

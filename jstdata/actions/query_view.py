@@ -1354,7 +1354,8 @@ class QueryScreen(BaseScreen):
     BINDINGS = [
         Binding("r", "load", "Refresh", key_display="r"),
         Binding("R", "annotate", "Add remark", show=False),
-        Binding("A", "pick_remark", "Pick remark", show=False, priority=True),
+        # Do not steal Shift+A from the host Assistant (priority would win).
+        Binding("A", "pick_remark", "Pick remark", show=False),
         Binding("t", "mode_table", "Table", show=False),
         Binding("c", "mode_chart", "Chart", show=False),
         Binding("E", "add_entity", "Add entity", show=False),

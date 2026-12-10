@@ -54,7 +54,8 @@ class ResearchRootScreen(BaseScreen):
 
     BINDINGS = [
         Binding("slash", "shell_search", "Search", show=False),
-        Binding("a", "add_note", "Add note", show=False),
+        # ``n`` for notes — leave Shift+A for the host Assistant binding.
+        Binding("n", "add_note", "Add note", show=False),
         # Report rename is header ✎ or `:rename --title …` — no keyboard chord.
         Binding("D", "edit_description", "Edit description", show=False, priority=True),
         Binding("P", "publish", "Publish", show=False, priority=True),
@@ -70,7 +71,7 @@ class ResearchRootScreen(BaseScreen):
 
     FOOTER_SHOW_HOME = False
     FOOTER_CHROME: tuple[str, ...] = (
-        "[bold]a[/bold] notes",
+        "[bold]n[/bold] notes",
     )
 
     DEFAULT_CSS = """
@@ -239,7 +240,7 @@ class ResearchRootScreen(BaseScreen):
             yield ActionButton(
                 "+ Add note",
                 action_id="add_note",
-                shortcut="a",
+                shortcut="n",
                 variant="secondary",
                 id="root-add-note",
             )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import threading
 import webbrowser
@@ -13,6 +14,7 @@ from ..client import JSTDataClient
 from ..investigation.session_store import (
     session_exists,
     session_yaml_path,
+    try_load_session,
 )
 from ..investigation.store import investigation_path, investigations_dir
 from ..preview import preview_investigation
@@ -36,6 +38,102 @@ _POLL_SNIPPET = """
 })();
 </script>
 """
+
+_SESSION_PANEL_CSS = """
+<style>
+#jst-session-panel {
+  margin: 1.5rem 1rem 3rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid #333;
+  background: #111;
+  color: #e5e5e5;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+}
+#jst-session-panel h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.1rem;
+  color: #4ade80;
+}
+#jst-session-panel h3 {
+  margin: 1rem 0 0.35rem;
+  font-size: 0.95rem;
+  color: #a3a3a3;
+}
+#jst-session-panel ul { margin: 0.25rem 0 0; padding-left: 1.2rem; }
+#jst-session-panel li { margin: 0.15rem 0; }
+#jst-session-panel .muted { color: #737373; }
+#jst-session-panel .pin { color: #86efac; }
+</style>
+"""
+
+
+def session_sections_html(
+    resource_id: str, *, app_dir: Optional[Path] = None
+) -> str:
+    """HTML fragment: Session title, queries, analytical configs, notes+pins."""
+    session = try_load_session(resource_id, app_dir=app_dir)
+    if session is None:
+        return (
+            _SESSION_PANEL_CSS
+            + '<aside id="jst-session-panel">'
+            "<h2>Session</h2>"
+            f'<p class="muted">No session.yaml for {html.escape(resource_id)} '
+            "(showing chart HTML only).</p>"
+            "</aside>"
+        )
+    title = html.escape(session.title or session.id)
+    sid = html.escape(session.id)
+    bits: list[str] = [
+        _SESSION_PANEL_CSS,
+        '<aside id="jst-session-panel">',
+        f"<h2>{title}</h2>",
+        f'<p class="muted">Session <code>{sid}</code> · workspace is vestigial '
+        "staging; Research uses named queries.</p>",
+        "<h3>Queries</h3>",
+        "<ul>",
+    ]
+    if not session.queries:
+        bits.append('<li class="muted">(none)</li>')
+    else:
+        for qid in sorted(session.queries):
+            q = session.queries[qid]
+            name = html.escape(q.name or f"Query {qid}")
+            flag = "saved" if q.in_report else "draft"
+            n_m = len(q.metric or [])
+            n_e = len(q.entity or [])
+            bits.append(
+                f"<li><strong>{name}</strong> "
+                f"<span class='muted'>(#{qid}, {flag}, "
+                f"{n_m} metric / {n_e} entity)</span></li>"
+            )
+    bits.append("</ul><h3>Analytical configs</h3><ul>")
+    if not session.analytical_configs:
+        bits.append('<li class="muted">(none)</li>')
+    else:
+        for cid in sorted(session.analytical_configs):
+            cfg = session.analytical_configs[cid]
+            label = html.escape(cfg.display_label(session.queries.get(cfg.query_id)))
+            bits.append(
+                f"<li><code>{html.escape(cid)}</code> · {label} · "
+                f"query #{cfg.query_id}</li>"
+            )
+    bits.append("</ul><h3>Notes</h3><ul>")
+    if not session.notes:
+        bits.append('<li class="muted">(none)</li>')
+    else:
+        for nid in sorted(session.notes):
+            note = session.notes[nid]
+            ntitle = html.escape(note.title or note.id)
+            pin = (note.analytical_config_id or "").strip()
+            pin_html = (
+                f" <span class='pin'>pin:{html.escape(pin)}</span>" if pin else ""
+            )
+            preview = html.escape((note.text or "").strip().replace("\n", " ")[:80])
+            bits.append(f"<li><strong>{ntitle}</strong>{pin_html} — {preview}</li>")
+    bits.append("</ul></aside>")
+    return "\n".join(bits)
 
 
 def default_port() -> int:
@@ -156,15 +254,19 @@ def browse_session(
 
             path = ensure_fresh()
             try:
-                html = path.read_text(encoding="utf-8")
+                page = path.read_text(encoding="utf-8")
             except OSError as exc:
                 self.send_error(500, str(exc))
                 return
-            if "</body>" in html:
-                html = html.replace("</body>", _POLL_SNIPPET + "</body>", 1)
+            panel = session_sections_html(
+                state["resolved_id"], app_dir=app_dir
+            )
+            inject = panel + _POLL_SNIPPET
+            if "</body>" in page:
+                page = page.replace("</body>", inject + "</body>", 1)
             else:
-                html = html + _POLL_SNIPPET
-            body = html.encode("utf-8")
+                page = page + inject
+            body = page.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

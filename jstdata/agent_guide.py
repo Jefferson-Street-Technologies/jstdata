@@ -259,17 +259,20 @@ jst actions feedback ls
 Humans review the same log in the TUI **Research activity** drawer (**Shift+L**);
 **`a`** cycles actor filters (`All` → `You` → `CLI` → `Agent`).
 
-### Local multi-tab preview
+### Local Session preview (live)
 
 ```bash
-jst preview              # active project (tabs + remarks) or latest investigation
-jst preview my-project   # explicit project id
+jst preview              # live localhost UI for the active Session
+jst preview my-session   # explicit Session id
+jst preview --static     # legacy one-shot HTML write
+jst assistant setup      # Qwen + llama.cpp under ~/.jstdata only
 ```
 
-Includes report queries across investigation tabs, remarks (with citations), and
-investigation chrome. Excludes the action log. Remote multi-tab publish uses the
-version-2 nested contract (`jst publish` on a multi-tab project); dogfood with
-`jst preview` first.
+
+Live preview polls `session.yaml` and shows queries, analytical configs, notes
+(with pins), plus chart HTML when report queries exist. `jst browse` is a
+compat alias for live preview. Remote multi-tab publish uses the version-2
+nested contract (`jst publish`); dogfood with `jst preview` first.
 
 ### Prepare a human project
 
@@ -300,11 +303,10 @@ jst actions promote --query 1 --project PROJ --investigation INV
 jst preview
 ```
 
-- **Humans** use the chart-first shell: sidebar queries/workspace, `/` search,
-  `e` edit, `s` save, remarks on the query workbench, `F` feedback, `{`/`}` tabs,
-  Shift+`H` research root, **Shift+L** Research activity trail (action log;
-  Space expands retrievals, Enter opens details). Enter on a metric/entity opens
-  a draft chart. Host `dd` is the delete chord.
+- **Humans** use the Session shell: Data / Research / History majors, `/` search,
+  named queries for Research tables, Notes (optional analytical pin), `F`
+  feedback. Enter on a metric×entity Data pair creates a named query and opens
+  Research `time_series`. Host `dd` is the delete chord.
 - **Agents** use `jst actions --actor agent …` with explicit `--project` /
   `--investigation`. Do not steal the human viewport.
 - **Curation:** exploratory by default; `in_report` only after promote. Copy with

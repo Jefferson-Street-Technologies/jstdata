@@ -35,6 +35,7 @@ def note_add(
     to: Optional[str] = None,
     citations: Optional[Sequence[ObservationCite]] = None,
     query_id: Optional[int] = None,
+    analytical_config_id: Optional[str] = None,
     source: Optional[str] = None,
     project: Optional[str] = None,
     investigation: Optional[str] = None,
@@ -52,15 +53,21 @@ def note_add(
     body = (text or "").strip()
     if not body:
         raise OperationError("note.add requires non-empty text.")
+    pin = (analytical_config_id or "").strip() or None
 
     def _run():
         session = load_session(sid, app_dir=app_dir)
+        if pin is not None and pin not in session.analytical_configs:
+            raise OperationError(
+                f"analytical_config_id {pin!r} not found in Session."
+            )
         note_id = session.next_note_id()
         note = Note(
             id=note_id,
             title=title,
             text=body,
             query_id=query_id,
+            analytical_config_id=pin,
             series=list(series or []),
             from_=from_,
             to=to,
@@ -80,6 +87,7 @@ def note_add(
             "series": list(series or []),
             "from": from_,
             "to": to,
+            "analytical_config_id": pin,
         },
         target=target,
         app_dir=app_dir,
@@ -97,6 +105,7 @@ def note_edit(
     to: Optional[str] = None,
     citations: Optional[Sequence[ObservationCite]] = None,
     query_id: Optional[int] = None,
+    analytical_config_id: Optional[str] = None,
     source: Optional[str] = None,
     project: Optional[str] = None,
     investigation: Optional[str] = None,
@@ -114,16 +123,22 @@ def note_edit(
     body = (text or "").strip()
     if not body:
         raise OperationError("note.edit requires non-empty text.")
+    pin = (analytical_config_id or "").strip() or None
 
     def _run():
         session = load_session(sid, app_dir=app_dir)
         if note_id not in session.notes:
             raise OperationError(f"Note {note_id!r} not found.")
+        if pin is not None and pin not in session.analytical_configs:
+            raise OperationError(
+                f"analytical_config_id {pin!r} not found in Session."
+            )
         note = Note(
             id=note_id,
             title=title,
             text=body,
             query_id=query_id,
+            analytical_config_id=pin,
             series=list(series or []),
             from_=from_,
             to=to,
@@ -137,7 +152,12 @@ def note_edit(
     return run_operation(
         "note.edit",
         _run,
-        inputs={"note_id": note_id, "title": title, "text": body[:200]},
+        inputs={
+            "note_id": note_id,
+            "title": title,
+            "text": body[:200],
+            "analytical_config_id": pin,
+        },
         target=target,
         app_dir=app_dir,
         use_cache=False,

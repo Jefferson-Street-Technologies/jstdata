@@ -98,7 +98,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec(
         "assistant",
-        "Open the native assistant (stub until local inference ships)",
+        "Open the footer Research assistant (same as :)",
         usage="assistant",
     ),
     CommandSpec(

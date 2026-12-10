@@ -1467,30 +1467,72 @@ def clone_cmd(url: str | None, new_id: str | None) -> None:
 @cli.command("preview")
 @click.argument("investigation_id", required=False, default=None)
 @click.option(
+    "--static",
+    "static_html",
+    is_flag=True,
+    help="One-shot static HTML write (legacy) instead of the live Session server",
+)
+@click.option(
+    "--port",
+    default=8765,
+    show_default=True,
+    help="Localhost port for the live Session preview server",
+)
+@click.option(
     "--no-open",
     is_flag=True,
-    help="Write the HTML file without opening a browser",
+    help="Do not open a browser tab (still serves / writes HTML)",
 )
-def preview_cmd(investigation_id: str | None, no_open: bool) -> None:
-    """Render a static HTML preview of a project or investigation.
+def preview_cmd(
+    investigation_id: str | None,
+    static_html: bool,
+    port: int,
+    no_open: bool,
+) -> None:
+    """Live Session preview in the browser (default), or ``--static`` HTML.
 
-    Defaults to the active project (``.active.yaml``), else the most recently
-    modified investigation. Pass a project id for multi-tab report queries,
-    remarks (click cited remarks to filter charts), and investigation chrome.
+    Defaults to the active Session / project. Live mode polls ``session.yaml``
+    and shows queries, analytical configs, and notes (with pins) plus charts.
 
     \b
     jst preview
-    jst preview my-project
-    jst preview inv-1794531175
+    jst preview my-session
+    jst preview --static my-project
+    jst preview --port 9000
     """
     from .investigation import InvestigationError
-    from .preview import ProgressSpinner, preview_investigation
+    from .preview import ProgressSpinner
+
+    if static_html:
+        from .preview import preview_investigation
+
+        with ProgressSpinner() as progress:
+            try:
+                path = preview_investigation(
+                    client,
+                    investigation_id,
+                    open_browser=not no_open,
+                    progress=progress.update,
+                )
+            except InvestigationError as e:
+                progress.fail(str(e))
+                click.echo(f"Error: {e}", err=True)
+                sys.exit(2)
+            except Exception as e:
+                progress.fail(str(e))
+                click.echo(f"Error: {e}", err=True)
+                sys.exit(1)
+            progress.succeed(f"Wrote {path}")
+        return
+
+    from .browse import browse_session
 
     with ProgressSpinner() as progress:
         try:
-            path = preview_investigation(
+            browse_session(
                 client,
                 investigation_id,
+                port=port,
                 open_browser=not no_open,
                 progress=progress.update,
             )
@@ -1502,7 +1544,6 @@ def preview_cmd(investigation_id: str | None, no_open: bool) -> None:
             progress.fail(str(e))
             click.echo(f"Error: {e}", err=True)
             sys.exit(1)
-        progress.succeed(f"Wrote {path}")
 
 
 @cli.command("browse")
@@ -1519,10 +1560,9 @@ def preview_cmd(investigation_id: str | None, no_open: bool) -> None:
     help="Do not open a browser tab",
 )
 def browse_cmd(session_id: str | None, port: int, no_open: bool) -> None:
-    """Serve a live-updating, read-only Session preview in the browser.
+    """Alias for ``jst preview`` live Session UI (compat one release).
 
-    Polls Session / investigation YAML for changes and re-renders. One
-    Session at a time (active or explicit id). Ctrl+C stops the server.
+    Prefer ``jst preview``. Polls Session YAML; Ctrl+C stops the server.
 
     \b
     jst browse
@@ -1533,6 +1573,11 @@ def browse_cmd(session_id: str | None, port: int, no_open: bool) -> None:
     from .investigation import InvestigationError
     from .preview import ProgressSpinner
 
+    click.echo(
+        "Note: `jst browse` is an alias for `jst preview` (live). "
+        "Prefer `jst preview`.",
+        err=True,
+    )
     with ProgressSpinner() as progress:
         try:
             browse_session(
@@ -1550,6 +1595,66 @@ def browse_cmd(session_id: str | None, port: int, no_open: bool) -> None:
             progress.fail(str(e))
             click.echo(f"Error: {e}", err=True)
             sys.exit(1)
+
+
+@cli.group("assistant")
+def assistant_group() -> None:
+    """Local Research assistant (llama.cpp + Qwen3.5-0.8B)."""
+
+
+@assistant_group.command("status")
+def assistant_status_cmd() -> None:
+    """Show whether the local GGUF / llama.cpp runtime is available."""
+    from .investigation.local_llm import setup_status
+
+    info = setup_status()
+    click.echo(f"root: {info['root']}")
+    click.echo(f"model_path: {info['model_path']}")
+    click.echo(f"available: {info['available']}")
+    click.echo(f"runtime_ready: {info['runtime_ready']}")
+    click.echo(f"llama_cli: {info['llama_cli'] or '(not found)'}")
+    click.echo(f"bin_dir: {info['bin_dir']}")
+    click.echo(f"vendor_dir: {info['vendor_dir']}")
+    click.echo(f"env_sh: {info['env_sh']} (present={info['env_sh_present']})")
+    click.echo(f"llama_cpp_tag: {info['llama_cpp_tag']}")
+    click.echo(f"url: {info['url']}")
+
+
+@assistant_group.command("setup")
+@click.option(
+    "--url",
+    default=None,
+    help="Override GGUF download URL",
+)
+def assistant_setup_cmd(url: str | None) -> None:
+    """Install Qwen GGUF + llama.cpp entirely under ``~/.jstdata``."""
+    from .investigation.local_llm import ensure_assistant_runtime, setup_status
+    from .preview import ProgressSpinner
+
+    with ProgressSpinner() as progress:
+        try:
+            info = ensure_assistant_runtime(
+                url=url,
+                progress=progress.update,
+            )
+        except Exception as e:
+            progress.fail(str(e))
+            click.echo(f"Error: {e}", err=True)
+            sys.exit(1)
+        progress.succeed(
+            f"Assistant ready — model={info['model_path']} "
+            f"cli={info['llama_cli']}"
+        )
+    info = setup_status()
+    click.echo(
+        f"root: {info['root']}\n"
+        f"llama-cli: {info['llama_cli']}\n"
+        f"bin_dir (on PATH for jst): {info['bin_dir']}\n"
+        f"Optional shell PATH: source {info['env_sh']}"
+    )
+    if not info["runtime_ready"]:
+        click.echo("Warning: runtime still incomplete.", err=True)
+        sys.exit(1)
 
 
 @cli.command("ls")

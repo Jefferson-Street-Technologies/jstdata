@@ -662,11 +662,13 @@ class MetricScreen(BaseScreen):
         if entity is None:
             self.notify("No entity highlighted", severity="warning")
             return
-        # Chart-first: Enter on an entity opens a draft query for this metric.
-        chart_fn = getattr(self.app, "open_direct_query_chart", None)
+        # Data drill: named query + Research time_series for this metric×entity.
+        drill_fn = getattr(self.app, "open_research_from_pair", None) or getattr(
+            self.app, "open_direct_query_chart", None
+        )
         metric_ids = [self._metric_id] if self._metric_id else []
-        if callable(chart_fn) and metric_ids:
-            chart_fn(metric_ids=metric_ids, entity_ids=[entity.id])
+        if callable(drill_fn) and metric_ids:
+            drill_fn(metric_ids=metric_ids, entity_ids=[entity.id])
             return
         open_fn = getattr(self.app, "open_child_view", None)
         if open_fn is None:

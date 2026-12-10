@@ -67,13 +67,25 @@ def allocate_session_id(
     preferred: Optional[str] = None,
     app_dir: Optional[Path] = None,
 ) -> str:
+    """Pick an unused Session id.
+
+    Avoids colliding with existing sessions **and** legacy project /
+    investigation ids so ``jst new`` does not reuse a project that lacks a
+    matching investigation YAML (which leaves the host in an invalid state).
+    """
+    from .project_store import find_investigation_project, project_exists
+
     if preferred:
         base = validate_session_id(preferred)
     else:
         base = f"session-{int(time.time())}"
     candidate = base
     n = 2
-    while session_exists(candidate, app_dir=app_dir):
+    while (
+        session_exists(candidate, app_dir=app_dir)
+        or project_exists(candidate, app_dir=app_dir)
+        or find_investigation_project(candidate, app_dir=app_dir) is not None
+    ):
         candidate = f"{base}-{n}"
         n += 1
     return candidate

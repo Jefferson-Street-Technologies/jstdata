@@ -25,39 +25,77 @@ def label_for(labels: Mapping[str, str] | None, resource_id: str) -> str:
     return _humanize(resource_id)
 
 
+def _truncate_name(name: str, limit: int = 28) -> str:
+    text = (name or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def next_query_fallback_name(existing_names: Sequence[str]) -> str:
+    """``Query {n}`` with the smallest unused positive integer."""
+    taken = {str(n).strip().lower() for n in existing_names if n}
+    n = 1
+    while f"query {n}" in taken:
+        n += 1
+    return f"Query {n}"
+
+
+def unique_query_name(
+    candidate: str,
+    existing_names: Sequence[str],
+    *,
+    limit: int = 28,
+) -> str:
+    """Prefer ``{metric} · {entity}`` (truncated); collide → ``Query {n}``."""
+    base = _truncate_name(candidate, limit=limit)
+    if not base:
+        return next_query_fallback_name(existing_names)
+    taken = {str(n).strip().lower() for n in existing_names if n}
+    if base.lower() not in taken:
+        return base
+    return next_query_fallback_name(existing_names)
+
+
 def suggest_query_name(
     metric_ids: Sequence[str],
     entity_ids: Sequence[str],
     *,
     labels: Optional[Mapping[str, str]] = None,
+    existing_names: Optional[Sequence[str]] = None,
+    limit: int = 28,
 ) -> str:
-    """Descriptive name for a new draft query.
+    """Descriptive name for a new query (``{metric} · {entity}`` or Query N).
 
     Examples:
-    - one×one → ``Unemployment Rate · Michigan``
+    - one×one → ``Unemployment Rate · Michigan`` (truncated ~28)
     - one×many → ``Unemployment Rate · 3 entities``
     - many×one → ``3 metrics · Michigan``
+    - empty/collision → ``Query {n}``
     """
     metrics = [m for m in metric_ids if m]
     entities = [e for e in entity_ids if e]
     if not metrics and not entities:
-        return "Untitled query"
-    if len(metrics) == 1 and len(entities) == 1:
-        return (
+        raw = ""
+    elif len(metrics) == 1 and len(entities) == 1:
+        raw = (
             f"{label_for(labels, metrics[0])} · "
             f"{label_for(labels, entities[0])}"
         )
-    if len(metrics) == 1:
+    elif len(metrics) == 1:
         m = label_for(labels, metrics[0])
         if not entities:
-            return m
-        if len(entities) <= 3:
-            return f"{m} · " + ", ".join(label_for(labels, e) for e in entities)
-        return f"{m} · {len(entities)} entities"
-    if len(entities) == 1:
+            raw = m
+        elif len(entities) <= 3:
+            raw = f"{m} · " + ", ".join(label_for(labels, e) for e in entities)
+        else:
+            raw = f"{m} · {len(entities)} entities"
+    elif len(entities) == 1:
         e = label_for(labels, entities[0])
-        return f"{len(metrics)} metrics · {e}"
-    return f"{len(metrics)} metrics · {len(entities)} entities"
+        raw = f"{len(metrics)} metrics · {e}"
+    else:
+        raw = f"{len(metrics)} metrics · {len(entities)} entities"
+    return unique_query_name(raw, existing_names or (), limit=limit)
 
 
 def composition_subtitle(

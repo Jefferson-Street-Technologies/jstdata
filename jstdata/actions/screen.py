@@ -8,6 +8,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Input, Label
 
+from ..investigation.assistant_screen import AssistantPanel
 from ..investigation.bug_report_modal import BugReportPanel
 from ..investigation.shell import (
     MajorTabBar,
@@ -32,7 +33,7 @@ class BaseScreen(Screen):
     FOOTER_SHOW_HOME: bool = False
     FOOTER_CHROME: tuple[str, ...] = (
         "[bold]/[/bold] Search",
-        "[bold]:[/bold] Commands",
+        "[bold]:[/bold] Assistant / commands",
         "[bold]Esc[/bold] Back",
     )
 
@@ -69,6 +70,7 @@ class BaseScreen(Screen):
     BaseScreen {
         background: #0a0a0a;
         layout: vertical;
+        layers: assistant;
     }
 
     #shell-header {
@@ -117,7 +119,8 @@ class BaseScreen(Screen):
         padding: 0 1;
     }
 
-    #shell-footer.-bug-open #cmd-bar {
+    #shell-footer.-bug-open #cmd-bar,
+    #shell-footer.-asst-open #cmd-bar {
         border-top: solid #333;
     }
 
@@ -155,6 +158,7 @@ class BaseScreen(Screen):
         else:
             yield from self.compose_body()
         with Vertical(id="shell-footer"):
+            yield AssistantPanel()
             yield BugReportPanel()
             with Horizontal(id="cmd-bar"):
                 yield Label("", id="help-hint", markup=True)
@@ -280,8 +284,44 @@ class BaseScreen(Screen):
         """Back-compat alias — prefer :meth:`action_shell_escape`."""
         self.action_shell_escape()
 
+    def cancel_assistant(self) -> bool:
+        """Collapse the assistant panel if open. Return True if it was open."""
+        try:
+            panel = self.query_one("#assistant-panel", AssistantPanel)
+        except Exception:  # noqa: BLE001
+            return False
+        if not panel.is_open:
+            return False
+        panel.close_panel()
+        self.refresh_assistant_chrome()
+        return True
+
+    def refresh_assistant_chrome(self) -> None:
+        try:
+            panel = self.query_one("#assistant-panel", AssistantPanel)
+            footer = self.query_one("#shell-footer")
+            if panel.is_open:
+                footer.add_class("-asst-open")
+            else:
+                footer.remove_class("-asst-open")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def open_assistant_panel(
+        self,
+        *,
+        context: dict,
+        dispatch,
+        app_dir,
+    ) -> None:
+        panel = self.query_one("#assistant-panel", AssistantPanel)
+        panel.open_panel(context=context, dispatch=dispatch, app_dir=app_dir)
+        self.refresh_assistant_chrome()
+
     def action_shell_escape(self) -> None:
-        """Esc: close bug form → cancel header rename / tab/Q/w jump → host back."""
+        """Esc: assistant → bug form → header rename / jump → host back."""
+        if self.cancel_assistant():
+            return
         if self.cancel_bug_report():
             return
         try:

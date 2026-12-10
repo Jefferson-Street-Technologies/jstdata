@@ -760,6 +760,7 @@ class InvestigationHost(App):
     Screen {
         background: #0a0a0a;
         color: #e0e0e0;
+        layers: assistant;
     }
     """
 
@@ -768,7 +769,15 @@ class InvestigationHost(App):
         Binding("ctrl+c", "quit", "Quit"),
         Binding("escape", "back", "Back"),
         Binding("question_mark", "show_shortcuts_hint", "Shortcuts", key_display="?"),
-        Binding(":", "command_palette", "Command", key_display=":"),
+        # ``:`` cycles Assistant footer bar ↔ command palette.
+        # priority=True so it wins over a focused assistant/cmd Input.
+        Binding(
+            "colon",
+            "colon_cycle",
+            "Assistant/Command",
+            key_display=":",
+            priority=True,
+        ),
         # ``g`` opens investigation Home; Shift+H is the History major tab.
         Binding("g", "go_home", "Home", key_display="g"),
         Binding(
@@ -913,10 +922,19 @@ class InvestigationHost(App):
         return project_investigations_dir(self.project_id, app_dir=self.app_dir)
 
     def _inv_file(self) -> Path:
+        """Watched SoT path: Session YAML when active, else project investigation."""
         assert self.active is not None
+        sid = getattr(self.active, "session", None)
+        if sid:
+            from .session_store import session_exists, session_yaml_path
+
+            if session_exists(sid, app_dir=self.app_dir):
+                return session_yaml_path(sid, app_dir=self.app_dir)
         root = self._inv_root()
         if root is None:
-            raise InvestigationError("No active project to resolve investigation path.")
+            raise InvestigationError(
+                "No active project to resolve investigation path."
+            )
         return investigation_path(self.active.investigation, root=root)
 
     @property
@@ -924,6 +942,9 @@ class InvestigationHost(App):
         return self.app_dir or APP_DIR
 
     def on_mount(self) -> None:
+        from ..debug_log import debug_log
+
+        debug_log("InvestigationHost.on_mount", app_dir=self.app_dir)
         ensure_bootstrap(app_dir=self.app_dir)
         self._reload_everything(force_screen=True)
         self.set_interval(POLL_INTERVAL, self._poll_files)
@@ -953,14 +974,13 @@ class InvestigationHost(App):
         Keeps the current screen; refreshes the live workspace handle and
         fingerprint so subsequent TUI reads see the op's after-state.
         """
-        if self.project_id is None or self.active is None:
+        if self.active is None:
             return
         try:
-            self.investigation = load_project_investigation(
-                self.project_id,
-                self.active.investigation,
-                app_dir=self.app_dir,
-            )
+            inv = self._load_active_investigation()
+            if inv is None:
+                return
+            self.investigation = inv
             self.investigation.validate()
             ws = self.investigation.get_workspace(self.active.workspace)
             self.workspace = ws
@@ -1017,31 +1037,102 @@ class InvestigationHost(App):
             except OSError:
                 self._inv_mtime = None
 
+    def _load_active_investigation(self):
+        """Load Investigation from Session YAML when possible, else project file."""
+        from .session_store import load_session, session_exists
+
+        assert self.active is not None
+        sid = getattr(self.active, "session", None)
+        if sid and session_exists(sid, app_dir=self.app_dir):
+            return load_session(sid, app_dir=self.app_dir).to_investigation()
+        if session_exists(self.active.investigation, app_dir=self.app_dir):
+            return load_session(
+                self.active.investigation, app_dir=self.app_dir
+            ).to_investigation()
+        if self.project_id is None:
+            return None
+        return load_project_investigation(
+            self.project_id,
+            self.active.investigation,
+            app_dir=self.app_dir,
+        )
+
     def _reload_everything(self, *, force_screen: bool = False) -> None:
         try:
+            from .project import Project
+            from .session_store import load_session, session_exists
+
             self.active = load_active(app_dir=self.app_dir)
-            project_id = self.active.project
-            if project_id is None:
-                project_id = find_investigation_project(
-                    self.active.investigation, app_dir=self.app_dir
+            sid = getattr(self.active, "session", None)
+            session_backed = bool(
+                sid and session_exists(sid, app_dir=self.app_dir)
+            ) or session_exists(self.active.investigation, app_dir=self.app_dir)
+
+            if session_backed:
+                from .project_store import project_exists as _project_exists
+
+                if not sid or not session_exists(sid, app_dir=self.app_dir):
+                    sid = self.active.investigation
+                session = load_session(sid, app_dir=self.app_dir)
+                self.investigation = session.to_investigation()
+                project_id = self.active.project or sid
+                if _project_exists(project_id, app_dir=self.app_dir):
+                    try:
+                        self.project = load_project(
+                            project_id, app_dir=self.app_dir
+                        )
+                    except (InvestigationError, OSError):
+                        self.project = Project(
+                            id=sid,
+                            title=session.title or sid,
+                            investigations=[self.investigation.id],
+                        )
+                        project_id = sid
+                else:
+                    self.project = Project(
+                        id=sid,
+                        title=session.title or sid,
+                        investigations=[self.investigation.id],
+                    )
+                    project_id = sid
+                self.project_id = project_id
+                if (
+                    self.active.project != project_id
+                    or self.active.session != sid
+                    or self.active.investigation != self.investigation.id
+                ):
+                    self.active.project = project_id
+                    self.active.session = sid
+                    self.active.investigation = self.investigation.id
+                    save_active(self.active, app_dir=self.app_dir)
+                self._refresh_inv_titles()
+            else:
+                project_id = self.active.project
+                if project_id is None:
+                    project_id = find_investigation_project(
+                        self.active.investigation, app_dir=self.app_dir
+                    )
+                if project_id is None:
+                    raise InvestigationError(
+                        f"Investigation {self.active.investigation!r} "
+                        "not found in any project."
+                    )
+                self.project_id = project_id
+                self.project = load_project(project_id, app_dir=self.app_dir)
+                self._refresh_inv_titles()
+                if self.active.project != project_id:
+                    self.active.project = project_id
+                    save_active(self.active, app_dir=self.app_dir)
+                self.investigation = load_project_investigation(
+                    project_id,
+                    self.active.investigation,
+                    app_dir=self.app_dir,
                 )
-            if project_id is None:
-                raise InvestigationError(
-                    f"Investigation {self.active.investigation!r} "
-                    "not found in any project."
-                )
-            self.project_id = project_id
-            self.project = load_project(project_id, app_dir=self.app_dir)
-            self._refresh_inv_titles()
-            if self.active.project != project_id:
-                self.active.project = project_id
-                save_active(self.active, app_dir=self.app_dir)
-            self.investigation = load_project_investigation(
-                project_id,
-                self.active.investigation,
-                app_dir=self.app_dir,
-            )
+
             self.investigation.validate()
+            if self.active.action not in self.investigation.actions:
+                self.active.action = ROOT_ACTION_ID
+                save_active(self.active, app_dir=self.app_dir)
             ws = self.investigation.get_workspace(self.active.workspace)
             _ = self.investigation.get_action(self.active.action)
             self._apply_workspace(ws)
@@ -1049,6 +1140,11 @@ class InvestigationHost(App):
             self._ws_order = self.investigation.workspace_order()
             self._invalid = False
             self._snapshot_mtimes()
+            # Always keep one default draft query (staging bag; workspace vestigial).
+            try:
+                self.ensure_draft_query()
+            except InvestigationError:
+                pass
             if force_screen or not isinstance(self.screen, Screen):
                 self._show_current_action(reset=True)
             else:
@@ -1796,6 +1892,8 @@ class InvestigationHost(App):
             "major_history",
         } and isinstance(self.focused, Input):
             return False
+        # ``colon_cycle`` stays active while the assistant input is focused so
+        # ``:`` can flip to the command palette (panel also binds colon).
         tree_actions = {
             "tutorials",
             "command_palette",
@@ -2651,30 +2749,70 @@ class InvestigationHost(App):
         entity_ids: list[str],
         name: str | None = None,
     ) -> None:
-        """Create a draft query from metric×entity and open the chart view."""
+        """Data drill: create a named query and open Research time_series."""
+        self.open_research_from_pair(
+            metric_ids=metric_ids,
+            entity_ids=entity_ids,
+            name=name,
+        )
+
+    def open_research_from_pair(
+        self,
+        *,
+        metric_ids: list[str],
+        entity_ids: list[str],
+        name: str | None = None,
+    ) -> None:
+        """Create a named/saved query for metric×entity and open time_series."""
+        from .session_store import save_session
+
         if self._invalid or not self.investigation:
             self.notify("No investigation loaded", severity="error")
             return
         if not metric_ids or not entity_ids:
-            self.notify("Need metric and entity for a chart", severity="warning")
+            self.notify(
+                "Need metric and entity for a Research table",
+                severity="warning",
+            )
             return
         try:
             from .naming import suggest_query_name
 
+            existing = [
+                q.name or ""
+                for q in self.investigation.queries.values()
+            ]
             auto_name = name or suggest_query_name(
-                metric_ids, entity_ids, labels=self.labels
+                metric_ids,
+                entity_ids,
+                labels=self.labels,
+                existing_names=existing,
             )
-            query = self.ensure_draft_query(
-                reset=True,
+            # Named + saved (in_report) — not the vestigial draft bag.
+            query = add_query(
+                self.investigation,
                 name=auto_name,
                 metric=list(metric_ids),
                 entity=list(entity_ids),
-                tail=20,
+                tail=24,
+                app_dir=self.app_dir,
+                persist=True,
             )
+            query.in_report = True
+            persist_investigation(self.investigation, app_dir=self.app_dir)
+            # Mirror into Session YAML when present.
+            session = self._load_active_session()
+            if session is not None:
+                session.apply_investigation(self.investigation)
+                save_session(session, app_dir=self.app_dir)
+            self.open_research_table_tab(
+                kind="time_series",
+                query_id=query.id,
+            )
+            self.notify(f"Research table from {auto_name or query.id}")
         except InvestigationError as exc:
             self.notify(str(exc), severity="error")
             return
-        self.open_query_view(query.id)
         self.refresh_shell_chrome()
 
     def query_from_workspace(self) -> None:
@@ -2698,7 +2836,27 @@ class InvestigationHost(App):
         self.refresh_shell_chrome()
 
     def action_command_palette(self) -> None:
+        """Open the command palette (also used when cycling from Assistant)."""
+        self._open_command_palette()
+
+    def action_colon_cycle(self) -> None:
+        """``:`` — open Assistant, or cycle Assistant ↔ command palette."""
         if self._invalid:
+            return
+        if isinstance(self.screen, CommandPalette):
+            # Dismiss palette, then open the footer assistant.
+            self.screen.dismiss("__cycle_assistant__")
+            return
+        if self._assistant_is_open():
+            self._close_assistant_panel()
+            self.call_later(self._open_command_palette)
+            return
+        self.open_assistant()
+
+    def _open_command_palette(self) -> None:
+        if self._invalid:
+            return
+        if isinstance(self.screen, CommandPalette):
             return
         self.push_screen(
             CommandPalette(
@@ -2709,6 +2867,9 @@ class InvestigationHost(App):
         )
 
     def _on_command_submitted(self, line: str | None) -> None:
+        if line == "__cycle_assistant__":
+            self.call_later(self.open_assistant)
+            return
         if not line:
             return
         if line not in self._command_history:
@@ -3607,6 +3768,13 @@ class InvestigationHost(App):
         self.switch_major_tab("history")
 
     def action_open_assistant(self) -> None:
+        from ..debug_log import debug_log
+
+        debug_log(
+            "action_open_assistant",
+            app_dir=self.app_dir,
+            screen=type(self.screen).__name__,
+        )
         self.open_assistant()
 
     def switch_major_tab(self, major: str) -> None:
@@ -3621,6 +3789,10 @@ class InvestigationHost(App):
             self.shell_tabs.ensure_data_hub()
             self._activate_minor_tab(self.shell_tabs.active_id("data"))
         elif typed == "research":
+            try:
+                self.ensure_draft_query()
+            except InvestigationError:
+                pass
             self.shell_tabs.ensure_research_overview()
             self._sync_research_minors_from_actions()
             self._sync_research_analytical_tabs()
@@ -4206,6 +4378,17 @@ class InvestigationHost(App):
             self.switch_screen(screen)
         self.call_later(self.refresh_shell_chrome)
 
+    def _note_config_choices(self) -> list[tuple[str, str]]:
+        session = self._load_active_session()
+        if session is None:
+            return []
+        choices: list[tuple[str, str]] = []
+        for cid in sorted(session.analytical_configs):
+            cfg = session.analytical_configs[cid]
+            query = session.queries.get(cfg.query_id)
+            choices.append((cid, cfg.display_label(query)))
+        return choices
+
     def create_session_note(self) -> None:
         from ..ops.result import OperationError
         from ..ops.session_ops import note_add
@@ -4227,6 +4410,7 @@ class InvestigationHost(App):
                     to=note.to,
                     citations=list(note.citations),
                     query_id=note.query_id,
+                    analytical_config_id=note.analytical_config_id,
                     source=note.source,
                     investigation=self._session_id()
                     or (
@@ -4256,7 +4440,10 @@ class InvestigationHost(App):
             self.notify(f"Note {note_id} saved")
             self._show_notes_screen()
 
-        self.push_screen(NoteEditModal(), _done)
+        self.push_screen(
+            NoteEditModal(config_choices=self._note_config_choices()),
+            _done,
+        )
 
     def edit_session_note(self, note_id: str) -> None:
         from ..ops.result import OperationError
@@ -4285,6 +4472,7 @@ class InvestigationHost(App):
                     to=note.to,
                     citations=list(note.citations),
                     query_id=existing.query_id,
+                    analytical_config_id=note.analytical_config_id,
                     source=existing.source,
                     investigation=self._session_id()
                     or (
@@ -4303,7 +4491,33 @@ class InvestigationHost(App):
             self.notify(f"Note {note_id} updated")
             self._show_notes_screen()
 
-        self.push_screen(NoteEditModal(existing), _done)
+        self.push_screen(
+            NoteEditModal(
+                existing,
+                config_choices=self._note_config_choices(),
+            ),
+            _done,
+        )
+
+    def open_note_analytical_pin(self, note_id: str) -> None:
+        """Open the Research table tab pinned on a note."""
+        session = self._load_active_session()
+        if session is None or note_id not in session.notes:
+            self.notify(f"Note {note_id!r} not found", severity="error")
+            return
+        pin = (session.notes[note_id].analytical_config_id or "").strip()
+        if not pin:
+            self.notify("Note has no pinned analytical config", severity="warning")
+            return
+        cfg = session.analytical_configs.get(pin)
+        if cfg is None:
+            self.notify(f"Pinned config {pin!r} missing", severity="error")
+            return
+        self.open_research_table_tab(
+            kind=cfg.kind,
+            query_id=cfg.query_id,
+            config_id=cfg.id,
+        )
 
     def undo_last_session_change(self) -> None:
         """One-level Session YAML undo (History ``u`` / ``:undo``)."""
@@ -4342,11 +4556,156 @@ class InvestigationHost(App):
         elif self.shell_tabs.major == "research":
             self._show_notes_screen()
 
-    def open_assistant(self) -> None:
-        """Milestone 6 stub — entry point without local inference."""
-        from .assistant_screen import AssistantModal
+    def _assistant_is_open(self) -> bool:
+        from .assistant_screen import AssistantPanel
 
-        self.push_screen(AssistantModal())
+        screen = self.screen
+        opener = getattr(screen, "query_one", None)
+        if not callable(opener):
+            return False
+        try:
+            panel = screen.query_one("#assistant-panel", AssistantPanel)
+        except Exception:  # noqa: BLE001
+            return False
+        return bool(panel.is_open)
+
+    def _close_assistant_panel(self) -> None:
+        closer = getattr(self.screen, "cancel_assistant", None)
+        if callable(closer):
+            closer()
+
+    def open_assistant(self) -> None:
+        """Open the footer assistant bar (``:`` / Shift+A).
+
+        Do not assign ``self._context`` on Textual widgets — MessagePump owns
+        ``_context()``.
+        """
+        from ..debug_log import debug_exception, debug_log
+        from ..ops.runner import reset_default_actor, set_default_actor
+
+        debug_log(
+            "open_assistant enter",
+            app_dir=self.app_dir,
+            screen=type(self.screen).__name__,
+        )
+        if self._invalid:
+            return
+        if isinstance(self.screen, CommandPalette):
+            self.screen.dismiss("__cycle_assistant__")
+            return
+        if self._assistant_is_open():
+            debug_log("open_assistant already open", app_dir=self.app_dir)
+            try:
+                from .assistant_screen import AssistantPanel
+
+                self.screen.query_one("#assistant-panel", AssistantPanel).query_one(
+                    "#asst-input"
+                ).focus()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+
+        open_panel = getattr(self.screen, "open_assistant_panel", None)
+        if not callable(open_panel):
+            self.notify(
+                "Assistant needs a research screen (footer chrome).",
+                severity="warning",
+            )
+            return
+
+        context: dict = {
+            "session_id": self._session_id(),
+            "major": getattr(self.shell_tabs, "major", None),
+        }
+        try:
+            session = self._load_active_session()
+            draft = self._find_draft_query()
+            context.update(
+                {
+                    "draft_query_id": draft.id if draft else None,
+                    "query_ids": sorted(session.queries) if session else [],
+                    "analytical_config_ids": (
+                        sorted(session.analytical_configs) if session else []
+                    ),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            debug_exception(
+                "open_assistant context build failed",
+                exc,
+                app_dir=self.app_dir,
+            )
+
+        def _dispatch(op: dict) -> str:
+            token = set_default_actor("assistant")
+            try:
+                return self._dispatch_assistant_op(op)
+            finally:
+                reset_default_actor(token)
+
+        open_panel(context=context, dispatch=_dispatch, app_dir=self.app_dir)
+        debug_log("open_assistant panel opened", app_dir=self.app_dir)
+
+    def on_assistant_panel_closed(self, event) -> None:  # noqa: ANN001
+        refresh = getattr(self.screen, "refresh_assistant_chrome", None)
+        if callable(refresh):
+            refresh()
+
+    def on_assistant_panel_cycle_palette(self, event) -> None:  # noqa: ANN001
+        refresh = getattr(self.screen, "refresh_assistant_chrome", None)
+        if callable(refresh):
+            refresh()
+        self.call_later(self._open_command_palette)
+
+    def _dispatch_assistant_op(self, op: dict) -> str:
+        from ..ops.result import OperationError
+        from ..ops.query_ops import patch_query_op
+        from ..ops.session_ops import note_add
+
+        kind = op.get("op")
+        sid = self._session_id() or (
+            self.investigation.id if self.investigation else None
+        )
+        if kind == "query.add_resource":
+            qid = op.get("query_id")
+            if qid is None:
+                draft = self._find_draft_query()
+                qid = draft.id if draft else None
+            if qid is None:
+                raise OperationError("No query_id — create a query first.")
+            result = patch_query_op(
+                int(qid),
+                add_metric=op.get("metric"),
+                add_entity=op.get("entity"),
+                add_series=op.get("series"),
+                investigation=sid,
+                app_dir=self.app_dir,
+            )
+            if result.status == "error":
+                raise OperationError(result.error or "query.add_resource failed")
+            self._reload_everything(force_screen=False)
+            return f"Added resources to query {qid}"
+        if kind == "research.open_table":
+            self.open_research_table_tab(
+                kind=op.get("kind") or "time_series",
+                query_id=op.get("query_id"),
+                config_id=op.get("config_id"),
+            )
+            return "Opened Research table"
+        if kind == "note.add":
+            result = note_add(
+                title=op.get("title"),
+                text=op.get("text") or "",
+                analytical_config_id=op.get("analytical_config_id"),
+                investigation=sid,
+                app_dir=self.app_dir,
+            )
+            if result.status == "error":
+                raise OperationError(result.error or "note.add failed")
+            note_id = (result.data or {}).get("note_id", "?")
+            self._show_notes_screen()
+            return f"Note {note_id} saved"
+        raise OperationError(f"Unsupported assistant op {kind!r}")
 
     def open_history_event(self, event_id: str) -> None:
         from .artifact_modal import ArtifactModal

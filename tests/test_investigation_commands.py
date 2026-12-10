@@ -44,10 +44,17 @@ def test_complete_command_names():
         "tips",
         "feedback",
         "activity",
+        "assistant",
+        "undo",
     ]
     assert complete_command_line("se") == ["search"]
     assert complete_command_line("tu") == ["tutorial"]
-    assert complete_command_line(":a") == ["annotate", "add", "activity"]
+    assert complete_command_line(":a") == [
+        "annotate",
+        "add",
+        "activity",
+        "assistant",
+    ]
     # Exact command name offers next-token completions (action types for add).
     add_next = complete_command_line("add")
     assert "add console" in add_next

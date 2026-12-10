@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from textual import on
+from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
@@ -20,6 +20,19 @@ from .commands import (
 )
 from .model import Investigation
 from .nav import PaletteItem, list_palette_items, parse_goto
+
+
+class _PaletteInput(Input):
+    """Forward empty-field ``:`` to cycle back to the footer Assistant."""
+
+    def on_key(self, event: events.Key) -> None:
+        if event.key == "colon" and not self.value.strip():
+            event.prevent_default()
+            event.stop()
+            cycle = getattr(self.screen, "action_cycle_assistant", None)
+            if callable(cycle):
+                cycle()
+            return
 
 
 class CommandPalette(ModalScreen[str | None]):
@@ -83,6 +96,8 @@ class CommandPalette(ModalScreen[str | None]):
         ),
         Binding("space", "commit_completion", "Lock suggestion", show=False, priority=True),
         Binding("enter", "commit_or_submit", "Lock or run", show=False, priority=True),
+        # Empty input + ``:`` cycles to the footer Assistant (host colon cycle).
+        Binding("colon", "cycle_assistant", "Assistant", show=False, priority=True),
     ]
 
     def __init__(
@@ -105,13 +120,13 @@ class CommandPalette(ModalScreen[str | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="cmd-panel"):
-            yield Input(
+            yield _PaletteInput(
                 placeholder="Filter destinations, queries, and : commands",
                 id="cmd-input",
             )
             yield Static(self._format_suggestions(""), id="cmd-suggestions", markup=True)
             yield Static(
-                "↑↓ select  ·  ↵ run  ·  Tab cycle :commands  ·  esc dismiss",
+                "↑↓ select  ·  ↵ run  ·  Tab cycle commands  ·  : assistant  ·  esc",
                 id="cmd-hint",
             )
 
@@ -124,7 +139,17 @@ class CommandPalette(ModalScreen[str | None]):
         # Let the Input type a normal space unless a suggestion is highlighted.
         if action == "commit_completion" and not self._has_highlight():
             return False
+        # Only steal ``:`` for cycling when the field is empty; otherwise type it.
+        if action == "cycle_assistant":
+            try:
+                if self.query_one("#cmd-input", Input).value.strip():
+                    return False
+            except Exception:  # noqa: BLE001
+                return False
         return True
+
+    def action_cycle_assistant(self) -> None:
+        self.dismiss("__cycle_assistant__")
 
     def _has_highlight(self) -> bool:
         return bool(self._completions) and self._comp_index >= 0
