@@ -67,6 +67,25 @@ class ShellTabState:
             self.active_minor["research"] = overview.id
         return overview
 
+    def ensure_research_table(self) -> MinorTab:
+        """Sticky table-first analytical surface under Research."""
+        tabs = self.minors["research"]
+        for tab in tabs:
+            if tab.kind == "table":
+                return tab
+        # Place Table after Overview when present.
+        table = MinorTab(id="research-table", label="Table", kind="table")
+        insert_at = 0
+        for i, tab in enumerate(tabs):
+            if tab.kind == "overview":
+                insert_at = i + 1
+                break
+        tabs.insert(insert_at, table)
+        # Prefer Table as the default Research landing (table-first).
+        if self.active_minor["research"] in {None, "research-overview"}:
+            self.active_minor["research"] = table.id
+        return table
+
     def list_minors(self, major: Optional[MajorTab] = None) -> list[MinorTab]:
         key = major or self.major
         return list(self.minors.get(key, []))
@@ -130,13 +149,13 @@ class ShellTabState:
         if idx is None:
             return None
         removed = tabs.pop(idx)
-        if removed.kind in {"hub", "overview"} and not any(
+        if removed.kind in {"hub", "overview", "table"} and not any(
             t.kind == removed.kind for t in tabs
         ):
-            # Never leave Data/Research without a landing tab.
+            # Never leave Data/Research without sticky landing tabs.
             if removed.kind == "hub":
                 tabs.insert(0, MinorTab(id="data-hub", label="Data", kind="hub"))
-            else:
+            elif removed.kind == "overview":
                 tabs.insert(
                     0,
                     MinorTab(
@@ -145,6 +164,8 @@ class ShellTabState:
                         kind="overview",
                     ),
                 )
+            else:
+                self.ensure_research_table()
         if self.active_minor[key] == tab_id:
             if tabs:
                 pick = tabs[min(idx, len(tabs) - 1)]

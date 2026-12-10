@@ -853,6 +853,7 @@ class InvestigationHost(App):
         self.shell_tabs = ShellTabState()
         self.shell_tabs.ensure_data_hub()
         self.shell_tabs.ensure_research_overview()
+        self.shell_tabs.ensure_research_table()
         self._order: list[int] = []
         self._ws_order: list[int] = []
         # investigation_id → display title for tab chrome
@@ -3606,7 +3607,9 @@ class InvestigationHost(App):
             self._activate_minor_tab(self.shell_tabs.active_id("data"))
         elif typed == "research":
             self.shell_tabs.ensure_research_overview()
+            self.shell_tabs.ensure_research_table()
             self._sync_research_minors_from_actions()
+            self._sync_research_note_tabs()
             self._activate_minor_tab(self.shell_tabs.active_id("research"))
         else:
             self._show_history_screen()
@@ -3659,14 +3662,41 @@ class InvestigationHost(App):
         self.select_minor_tab(nxt)
 
     def action_new_minor_tab(self) -> None:
-        """N / + — new Data inspect tab, or new Research query draft."""
+        """N / + — Data inspect picker, or Research Table/Query/Note picker."""
         if self.shell_tabs.major == "history":
             self.notify("History has no minor tabs", severity="information")
             return
         if self.shell_tabs.major == "data":
             self.open_data_new_tab()
             return
-        # Research: keep chart-first workbench — ensure draft + open query view.
+        from .research_new_tab import ResearchNewTabModal
+
+        def _done(kind: object | None) -> None:
+            if kind == "table":
+                self.open_research_table_tab()
+            elif kind == "query":
+                self.open_research_query_tab()
+            elif kind == "note":
+                self.create_session_note()
+
+        self.push_screen(ResearchNewTabModal(), _done)
+
+    def open_research_table_tab(self) -> None:
+        """Open/focus the sticky analytical Table minor tab."""
+        from .shell import MinorTab
+
+        self.shell_tabs.major = "research"
+        tab = self.shell_tabs.ensure_research_table()
+        self.shell_tabs.select_minor(tab.id, major="research")
+        self.open_child_view(
+            "table",
+            args={"sort_by": "value"},
+            description="Table",
+        )
+        self.refresh_shell_chrome()
+
+    def open_research_query_tab(self) -> None:
+        """Open a draft query chart workbench as a Research minor tab."""
         try:
             draft = self.ensure_draft_query()
         except Exception as exc:  # noqa: BLE001
@@ -3758,6 +3788,20 @@ class InvestigationHost(App):
         if tab.kind == "overview":
             self.action_go_home()
             return
+        if tab.kind == "table":
+            self.open_child_view(
+                "table",
+                args={"sort_by": "value"},
+                description="Table",
+            )
+            return
+        if tab.kind == "notes":
+            self._show_notes_screen()
+            return
+        if tab.kind == "note":
+            # Individual note chips land on the Notes list (edit via Enter).
+            self._show_notes_screen()
+            return
         if tab.kind == "query":
             qid = tab.payload.get("query_id")
             if qid is not None:
@@ -3820,6 +3864,7 @@ class InvestigationHost(App):
         from .shell import MinorTab
 
         self.shell_tabs.ensure_research_overview()
+        self.shell_tabs.ensure_research_table()
         if not self.investigation:
             return
         for action in self.investigation.actions.values():
@@ -3844,6 +3889,162 @@ class InvestigationHost(App):
                 major="research",
                 activate=False,
             )
+
+    def _session_id(self) -> str | None:
+        if self.active and getattr(self.active, "session", None):
+            return self.active.session
+        if self.active:
+            from .session_store import find_session_for_investigation, session_exists
+
+            if session_exists(self.active.investigation, app_dir=self.app_dir):
+                return self.active.investigation
+            return find_session_for_investigation(
+                self.active.investigation, app_dir=self.app_dir
+            )
+        return None
+
+    def _load_active_session(self):
+        from .session_store import (
+            persist_investigation_as_session,
+            try_load_session,
+        )
+
+        sid = self._session_id()
+        if sid:
+            session = try_load_session(sid, app_dir=self.app_dir)
+            if session is not None:
+                return session
+        if self.investigation is not None:
+            # Materialize a Session from the live Investigation adapter.
+            persist_investigation_as_session(
+                self.investigation,
+                app_dir=self.app_dir,
+                session_id=sid or self.investigation.id,
+            )
+            return try_load_session(
+                sid or self.investigation.id, app_dir=self.app_dir
+            )
+        return None
+
+    def _sync_research_note_tabs(self) -> None:
+        from .shell import MinorTab
+
+        # Sticky Notes list tab.
+        self.shell_tabs.add_minor(
+            MinorTab(id="research-notes", label="Notes", kind="notes"),
+            major="research",
+            activate=False,
+        )
+        session = self._load_active_session()
+        if session is None:
+            return
+        for note in session.notes.values():
+            label = (note.title or note.id)[:28]
+            self.shell_tabs.add_minor(
+                MinorTab(
+                    id=f"note:{note.id}",
+                    label=label,
+                    kind="note",
+                    payload={"note_id": note.id},
+                ),
+                major="research",
+                activate=False,
+            )
+
+    def _show_notes_screen(self) -> None:
+        from .notes_screen import NotesScreen
+
+        session = self._load_active_session()
+        notes = list(session.notes.values()) if session else []
+        notes.sort(key=lambda n: n.id)
+        self._pop_transient_overlays()
+        while len(self.screen_stack) > 2:
+            self.pop_screen()
+        screen = NotesScreen(notes)
+        if len(self.screen_stack) <= 1:
+            self.push_screen(screen)
+        else:
+            self.switch_screen(screen)
+        self.call_later(self.refresh_shell_chrome)
+
+    def create_session_note(self) -> None:
+        from .notes_screen import NoteEditModal
+        from .session_store import save_session
+        from .shell import MinorTab
+
+        def _done(note: object | None) -> None:
+            if note is None:
+                return
+            session = self._load_active_session()
+            if session is None:
+                self.notify("No Session loaded for notes", severity="error")
+                return
+            from .session import Note as SessionNote
+
+            assert isinstance(note, SessionNote)
+            note_id = session.next_note_id()
+            saved = SessionNote(
+                id=note_id,
+                title=note.title,
+                text=note.text,
+                query_id=note.query_id,
+                series=list(note.series),
+                from_=note.from_,
+                to=note.to,
+                source=note.source,
+            )
+            session.notes[note_id] = saved
+            save_session(session, app_dir=self.app_dir)
+            self.shell_tabs.major = "research"
+            self.shell_tabs.add_minor(
+                MinorTab(
+                    id=f"note:{note_id}",
+                    label=(saved.title or note_id)[:28],
+                    kind="note",
+                    payload={"note_id": note_id},
+                ),
+                major="research",
+                activate=True,
+            )
+            self.notify(f"Note {note_id} saved")
+            self._show_notes_screen()
+
+        self.push_screen(NoteEditModal(), _done)
+
+    def edit_session_note(self, note_id: str) -> None:
+        from .notes_screen import NoteEditModal
+        from .session_store import save_session
+
+        session = self._load_active_session()
+        if session is None or note_id not in session.notes:
+            self.notify(f"Note {note_id!r} not found", severity="error")
+            return
+        existing = session.notes[note_id]
+
+        def _done(note: object | None) -> None:
+            if note is None:
+                return
+            from .session import Note as SessionNote
+
+            assert isinstance(note, SessionNote)
+            session2 = self._load_active_session()
+            if session2 is None:
+                return
+            session2.notes[note_id] = SessionNote(
+                id=note_id,
+                title=note.title,
+                text=note.text,
+                query_id=existing.query_id,
+                series=list(existing.series),
+                from_=existing.from_,
+                to=existing.to,
+                source=existing.source,
+            )
+            save_session(session2, app_dir=self.app_dir)
+            self.notify(f"Note {note_id} updated")
+            self._show_notes_screen()
+
+        self.push_screen(NoteEditModal(existing), _done)
 
     def open_history_event(self, event_id: str) -> None:
         from .artifact_modal import ArtifactModal

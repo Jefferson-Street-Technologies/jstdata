@@ -47,15 +47,40 @@ def test_load_project_rows_marks_active(tmp_path: Path):
 
 
 def test_picker_enter_returns_project_id(tmp_path: Path):
-    create_investigation("alpha", title="Alpha", app_dir=tmp_path)
-    create_investigation("beta", title="Beta", app_dir=tmp_path)
-    rows = load_project_rows(app_dir=tmp_path, active_project="alpha")
-    app = ProjectPickerApp(rows, active_project="alpha")
+    # Avoid create_investigation → ensure_bootstrap (tutorial/plain-bagel),
+    # which would insert extra rows between alpha and beta.
+    from jstdata.investigation.batch_writer import ProjectBatchWriter
+    from jstdata.investigation.project_store import load_project, project_dir
+
+    create_project_with_investigation(
+        project_id="alpha",
+        title="Alpha",
+        investigation_id="alpha",
+        app_dir=tmp_path,
+    )
+    create_project_with_investigation(
+        project_id="beta",
+        title="Beta",
+        investigation_id="beta",
+        app_dir=tmp_path,
+    )
+    alpha = load_project("alpha", app_dir=tmp_path)
+    beta = load_project("beta", app_dir=tmp_path)
+    alpha.updated_at = "2024-01-01T00:00:00+00:00"
+    beta.updated_at = "2024-06-01T00:00:00+00:00"
+    with ProjectBatchWriter(project_dir("alpha", app_dir=tmp_path)) as w:
+        w.stage_project(alpha)
+    with ProjectBatchWriter(project_dir("beta", app_dir=tmp_path)) as w:
+        w.stage_project(beta)
+
+    rows = load_project_rows(app_dir=tmp_path, active_project="beta")
+    app = ProjectPickerApp(rows, active_project="beta")
 
     async def run():
         async with app.run_test() as pilot:
             await pilot.pause()
-            await pilot.press("j")  # move to beta
+            await pilot.press("j")  # move to alpha
+            await pilot.press("k")  # back to beta
             await pilot.press("enter")
 
     import asyncio
@@ -65,7 +90,12 @@ def test_picker_enter_returns_project_id(tmp_path: Path):
 
 
 def test_picker_quit_returns_none(tmp_path: Path):
-    create_investigation("alpha", title="Alpha", app_dir=tmp_path)
+    create_project_with_investigation(
+        project_id="alpha",
+        title="Alpha",
+        investigation_id="alpha",
+        app_dir=tmp_path,
+    )
     rows = load_project_rows(app_dir=tmp_path)
     app = ProjectPickerApp(rows)
 
