@@ -470,22 +470,16 @@ def ensure_assistant_runtime(
 
 
 def _system_prompt(context: dict[str, Any]) -> str:
+    from ..ops.session_commands import COMMANDS
+
+    menu = "\n".join(f"{name} {spec.fields}" for name, spec in COMMANDS.items())
     return (
-        "You are a Jefferson Street (jstdata) research assistant inside a TUI. "
-        "Reply with ONE JSON object only — no markdown, no prose, no thinking. "
-        "Allowed ops: query.add_resource, research.open_table, note.add, clarify. "
-        "Never invent metric/entity/series ids — omit unknown ids or use clarify. "
-        "For capability questions use "
-        '{"op":"clarify","message":"I can add metrics/entities to a query, '
-        'open a research table, or add a note."}. '
-        "Schema examples:\n"
-        '{"op":"query.add_resource","query_id":1,"metric":["gdp"],'
-        '"entity":["usa"]}\n'
-        '{"op":"research.open_table","kind":"time_series","query_id":1}\n'
-        '{"op":"note.add","title":"…","text":"…",'
-        '"analytical_config_id":"ac-1"}\n'
-        '{"op":"clarify","message":"…"}\n'
-        f"Session context: {json.dumps(context, separators=(',', ':'))}"
+        "You are a JST research assistant. Reply with exactly one JSON object. "
+        "Use the op field and only that operation's fields. Never invent resource IDs. "
+        "Use clarify with a message if fields are missing or an operation is ambiguous. "
+        'Example: {"op":"query.patch","query_id":1,"add_entity":["usa"]}. '
+        'Use {"op":"save.view"} to save the focused view.\n'
+        f"Operations:\n{menu}\nSession context: {json.dumps(context, separators=(',', ':'))}"
     )
 
 
@@ -720,6 +714,16 @@ def validate_assistant_op(raw: Any) -> dict[str, Any]:
     if op == "clarify":
         msg = data.get("message") or data.get("text") or "Need more detail."
         return {"op": "clarify", "message": str(msg)}
+    from ..ops.session_commands import COMMANDS, validate_request
+
+    if op in {"save.view", "publish.preview"}:
+        return {"op": op}
+    if op in COMMANDS and not (op == "note.add" and ("body" in data or "analytical_config_id" in data)):
+        try:
+            request = validate_request(op, {key: value for key, value in data.items() if key != "op"})
+        except ValueError as exc:
+            return {"op": "clarify", "message": str(exc)}
+        return {"op": op, **request}
     if op not in ASSISTANT_OPS:
         return {
             "op": "clarify",

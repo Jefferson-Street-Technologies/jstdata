@@ -1,7 +1,8 @@
-"""Read-only local HTTP server that re-renders Session preview on change."""
+"""Read-only local HTTP server for live Session previews."""
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import threading
@@ -9,131 +10,30 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import parse_qs, urlsplit
 
 from ..client import JSTDataClient
+from ..investigation.model import InvestigationError
+from ..investigation.session import validate_session_id
 from ..investigation.session_store import (
+    list_sessions,
     session_exists,
-    session_yaml_path,
     try_load_session,
 )
-from ..investigation.store import investigation_path, investigations_dir
-from ..preview import preview_investigation
+from ..preview.data import (
+    PreviewTarget,
+    build_local_preview_model,
+    resolve_preview_target,
+)
+from ..preview.render import render_html, render_session_sections
 
 ProgressFn = Callable[[str], None]
 
-_POLL_SNIPPET = """
-<script>
-(function () {
-  var last = null;
-  function tick() {
-    fetch('/status').then(function (r) { return r.json(); }).then(function (s) {
-      if (last !== null && s.mtime !== last) {
-        location.reload();
-      }
-      last = s.mtime;
-    }).catch(function () {});
-  }
-  setInterval(tick, 2000);
-  tick();
-})();
-</script>
-"""
 
-_SESSION_PANEL_CSS = """
-<style>
-#jst-session-panel {
-  margin: 1.5rem 1rem 3rem;
-  padding: 1rem 1.25rem;
-  border: 1px solid #333;
-  background: #111;
-  color: #e5e5e5;
-  font-family: ui-sans-serif, system-ui, sans-serif;
-  font-size: 14px;
-  line-height: 1.45;
-}
-#jst-session-panel h2 {
-  margin: 0 0 0.5rem;
-  font-size: 1.1rem;
-  color: #4ade80;
-}
-#jst-session-panel h3 {
-  margin: 1rem 0 0.35rem;
-  font-size: 0.95rem;
-  color: #a3a3a3;
-}
-#jst-session-panel ul { margin: 0.25rem 0 0; padding-left: 1.2rem; }
-#jst-session-panel li { margin: 0.15rem 0; }
-#jst-session-panel .muted { color: #737373; }
-#jst-session-panel .pin { color: #86efac; }
-</style>
-"""
-
-
-def session_sections_html(
-    resource_id: str, *, app_dir: Optional[Path] = None
-) -> str:
-    """HTML fragment: Session title, queries, analytical configs, notes+pins."""
+def session_sections_html(resource_id: str, *, app_dir: Optional[Path] = None) -> str:
+    """Backward-compatible entry point for the Session's shared preview fragment."""
     session = try_load_session(resource_id, app_dir=app_dir)
-    if session is None:
-        return (
-            _SESSION_PANEL_CSS
-            + '<aside id="jst-session-panel">'
-            "<h2>Session</h2>"
-            f'<p class="muted">No session.yaml for {html.escape(resource_id)} '
-            "(showing chart HTML only).</p>"
-            "</aside>"
-        )
-    title = html.escape(session.title or session.id)
-    sid = html.escape(session.id)
-    bits: list[str] = [
-        _SESSION_PANEL_CSS,
-        '<aside id="jst-session-panel">',
-        f"<h2>{title}</h2>",
-        f'<p class="muted">Session <code>{sid}</code> · workspace is vestigial '
-        "staging; Research uses named queries.</p>",
-        "<h3>Queries</h3>",
-        "<ul>",
-    ]
-    if not session.queries:
-        bits.append('<li class="muted">(none)</li>')
-    else:
-        for qid in sorted(session.queries):
-            q = session.queries[qid]
-            name = html.escape(q.name or f"Query {qid}")
-            flag = "saved" if q.in_report else "draft"
-            n_m = len(q.metric or [])
-            n_e = len(q.entity or [])
-            bits.append(
-                f"<li><strong>{name}</strong> "
-                f"<span class='muted'>(#{qid}, {flag}, "
-                f"{n_m} metric / {n_e} entity)</span></li>"
-            )
-    bits.append("</ul><h3>Analytical configs</h3><ul>")
-    if not session.analytical_configs:
-        bits.append('<li class="muted">(none)</li>')
-    else:
-        for cid in sorted(session.analytical_configs):
-            cfg = session.analytical_configs[cid]
-            label = html.escape(cfg.display_label(session.queries.get(cfg.query_id)))
-            bits.append(
-                f"<li><code>{html.escape(cid)}</code> · {label} · "
-                f"query #{cfg.query_id}</li>"
-            )
-    bits.append("</ul><h3>Notes</h3><ul>")
-    if not session.notes:
-        bits.append('<li class="muted">(none)</li>')
-    else:
-        for nid in sorted(session.notes):
-            note = session.notes[nid]
-            ntitle = html.escape(note.title or note.id)
-            pin = (note.analytical_config_id or "").strip()
-            pin_html = (
-                f" <span class='pin'>pin:{html.escape(pin)}</span>" if pin else ""
-            )
-            preview = html.escape((note.text or "").strip().replace("\n", " ")[:80])
-            bits.append(f"<li><strong>{ntitle}</strong>{pin_html} — {preview}</li>")
-    bits.append("</ul></aside>")
-    return "\n".join(bits)
+    return render_session_sections(session) if session is not None else ""
 
 
 def default_port() -> int:
@@ -141,29 +41,67 @@ def default_port() -> int:
 
 
 def _watched_paths(resource_id: str, *, app_dir: Optional[Path]) -> list[Path]:
-    paths: list[Path] = []
-    if session_exists(resource_id, app_dir=app_dir):
-        paths.append(session_yaml_path(resource_id, app_dir=app_dir))
-    root = None
-    if app_dir is not None:
-        # investigations live under app_dir/investigations when custom.
-        candidate = Path(app_dir) / "investigations"
-        root = candidate if candidate.is_dir() else investigations_dir()
-    inv = investigation_path(resource_id, root=root)
-    if inv.is_file():
-        paths.append(inv)
-    return paths
+    return resolve_preview_target(resource_id, app_dir=app_dir).paths(app_dir=app_dir)
 
 
 def _aggregate_mtime(paths: list[Path]) -> float:
-    best = 0.0
+    return _path_state(paths)[1]
+
+
+def _path_state(paths: list[Path]) -> tuple[str, float]:
+    """Track replacements, removals and edits even when mtimes are non-monotonic."""
+    entries = []
+    latest = 0.0
     for path in paths:
         try:
-            if path.is_file():
-                best = max(best, path.stat().st_mtime)
-        except OSError:
-            continue
-    return best
+            stat = path.stat()
+        except FileNotFoundError:
+            entries.append((str(path),))
+        else:
+            latest = max(latest, stat.st_mtime)
+            entries.append((str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    revision = hashlib.sha256(repr(entries).encode()).hexdigest()
+    return revision, latest
+
+
+def _selector(target: PreviewTarget, *, app_dir: Optional[Path]) -> str:
+    sessions = list_sessions(app_dir=app_dir)
+    if not sessions:
+        return ""
+    options = []
+    if target.kind != "session":
+        options.append('<option value="" disabled selected>Choose a Session</option>')
+    for sid in sessions:
+        selected = " selected" if target.kind == "session" and sid == target.id else ""
+        options.append(
+            f'<option value="{html.escape(sid)}"{selected}>{html.escape(sid)}</option>'
+        )
+    return (
+        '<form method="get" action="/" style="max-width:1280px;margin:0 auto 24px">'
+        '<label for="jst-session-selector">Session </label>'
+        '<select id="jst-session-selector" name="session">'
+        + "".join(options)
+        + '</select> <button type="submit">Open</button></form>'
+    )
+
+
+def _poll_script(revision: str) -> str:
+    return """
+<script>
+(function () {
+  var rendered = %s;
+  function tick() {
+    fetch('/status' + location.search).then(function (r) {
+      if (r.ok) return r.json();
+    }).then(function (status) {
+      if (status && status.revision !== rendered) location.reload();
+    }).catch(function () {});
+  }
+  setInterval(tick, 2000);
+  tick();
+})();
+</script>
+""" % json.dumps(revision)
 
 
 def browse_session(
@@ -176,112 +114,99 @@ def browse_session(
     app_dir: Optional[Path] = None,
     progress: Optional[ProgressFn] = None,
 ) -> None:
-    """Serve a live-updating preview for one Session / investigation / project.
+    """Serve the active/selected Session with a read-only local selector."""
+    initial = resolve_preview_target(resource_id, app_dir=app_dir)
+    cache: dict[PreviewTarget, tuple[str, str]] = {}
+    render_lock = threading.Lock()
 
-    Blocks until interrupted. Read-only with respect to research mutations.
-    """
+    def render(
+        target: PreviewTarget, *, initial_render: bool = False
+    ) -> tuple[str, str]:
+        with render_lock:
+            revision, _ = _path_state(target.paths(app_dir=app_dir))
+            cached = cache.get(target)
+            if cached is not None and cached[0] == revision:
+                return cached
+            model = build_local_preview_model(
+                client,
+                target,
+                app_dir=app_dir,
+                progress=progress if initial_render else None,
+            )
+            # Stamp what was seen before building: a concurrent edit must be
+            # visible to the next poll even if it arrived during chart loading.
+            result = revision, render_html(model)
+            cache[target] = result
+            return result
+
     if progress:
         progress("Building initial preview…")
-
-    html_path = preview_investigation(
-        client,
-        resource_id,
-        open_browser=False,
-        progress=progress,
-        app_dir=app_dir,
-    )
-    # Resolve the id that was written (preview may pick active/latest).
-    resolved_id = html_path.stem
-    state = {
-        "html_path": html_path,
-        "resolved_id": resolved_id,
-        "mtime": _aggregate_mtime(
-            _watched_paths(resolved_id, app_dir=app_dir)
-        ),
-        "lock": threading.Lock(),
-        "rendering": False,
-    }
-
-    def ensure_fresh() -> Path:
-        with state["lock"]:
-            paths = _watched_paths(state["resolved_id"], app_dir=app_dir)
-            mtime = _aggregate_mtime(paths)
-            if mtime > state["mtime"] and not state["rendering"]:
-                state["rendering"] = True
-            else:
-                return Path(state["html_path"])
-        try:
-            path = preview_investigation(
-                client,
-                state["resolved_id"],
-                open_browser=False,
-                app_dir=app_dir,
-            )
-            with state["lock"]:
-                state["html_path"] = path
-                state["mtime"] = _aggregate_mtime(
-                    _watched_paths(state["resolved_id"], app_dir=app_dir)
-                )
-                return path
-        finally:
-            with state["lock"]:
-                state["rendering"] = False
+    render(initial, initial_render=True)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:  # noqa: A003
             return
 
-        def do_GET(self) -> None:  # noqa: N802
-            if self.path.startswith("/status"):
-                paths = _watched_paths(state["resolved_id"], app_dir=app_dir)
-                payload = {
-                    "id": state["resolved_id"],
-                    "mtime": _aggregate_mtime(paths),
-                    "rendering": state["rendering"],
-                }
-                body = json.dumps(payload).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
-                return
-
-            if self.path not in ("/", "/index.html", "/preview"):
-                self.send_error(404)
-                return
-
-            path = ensure_fresh()
-            try:
-                page = path.read_text(encoding="utf-8")
-            except OSError as exc:
-                self.send_error(500, str(exc))
-                return
-            panel = session_sections_html(
-                state["resolved_id"], app_dir=app_dir
-            )
-            inject = panel + _POLL_SNIPPET
-            if "</body>" in page:
-                page = page.replace("</body>", inject + "</body>", 1)
-            else:
-                page = page + inject
-            body = page.encode("utf-8")
+        def _send(self, content: str, content_type: str) -> None:
+            body = content.encode("utf-8")
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
+        def do_GET(self) -> None:  # noqa: N802
+            request = urlsplit(self.path)
+            if request.path not in ("/", "/index.html", "/preview", "/status"):
+                self.send_error(404)
+                return
+            target = initial
+            sessions = parse_qs(request.query).get("session")
+            if sessions:
+                sid = sessions[0]
+                try:
+                    validate_session_id(sid)
+                except InvestigationError:
+                    self.send_error(404, "Session not found")
+                    return
+                if request.path != "/status" and not session_exists(sid, app_dir=app_dir):
+                    self.send_error(404, "Session not found")
+                    return
+                target = PreviewTarget("session", sid)
+            try:
+                if request.path == "/status":
+                    revision, mtime = _path_state(target.paths(app_dir=app_dir))
+                    payload = {
+                        "id": target.id,
+                        "revision": revision,
+                        "mtime": mtime,
+                        "rendering": render_lock.locked(),
+                    }
+                    self._send(json.dumps(payload), "application/json")
+                    return
+
+                revision, page = render(target)
+                # Add the selector at the beginning of the main page and the
+                # poller at the end; the shared static rendering stays intact.
+                page = page.replace(
+                    '<div class="page-shell">',
+                    _selector(target, app_dir=app_dir) + '<div class="page-shell">',
+                    1,
+                )
+                page = page.replace("</body>", _poll_script(revision) + "</body>", 1)
+            except (InvestigationError, OSError) as exc:
+                self.send_error(500, str(exc))
+                return
+            self._send(page, "text/html; charset=utf-8")
+
     server = ThreadingHTTPServer((host, port), Handler)
-    url = f"http://{host}:{port}/"
-    if progress:
-        progress(f"Serving {state['resolved_id']} at {url}")
-    if open_browser:
-        # Brief delay so the server accepts the first connection.
-        threading.Timer(0.3, lambda: webbrowser.open(url)).start()
+    url = f"http://{host}:{server.server_port}/"
     try:
+        if progress:
+            progress(f"Serving {initial.id} at {url}")
+        if open_browser:
+            threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
         server.serve_forever()
     except KeyboardInterrupt:
         if progress:

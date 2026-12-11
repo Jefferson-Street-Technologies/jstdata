@@ -13,6 +13,7 @@ MAJOR_LABELS: dict[MajorTab, str] = {
     "history": "History",
 }
 MAX_MINOR_TABS = 9
+PINNED_MINOR_IDS = frozenset({"data-hub", "research-overview", "research-notes"})
 
 
 @dataclass
@@ -50,7 +51,7 @@ class ShellTabState:
         for tab in tabs:
             if tab.kind == "hub":
                 return tab
-        hub = MinorTab(id="data-hub", label="Data", kind="hub")
+        hub = MinorTab(id="data-hub", label="Catalog", kind="hub")
         tabs.insert(0, hub)
         if self.active_minor["data"] is None:
             self.active_minor["data"] = hub.id
@@ -66,25 +67,6 @@ class ShellTabState:
         if self.active_minor["research"] is None:
             self.active_minor["research"] = overview.id
         return overview
-
-    def ensure_research_table(self) -> MinorTab:
-        """Sticky table-first analytical surface under Research."""
-        tabs = self.minors["research"]
-        for tab in tabs:
-            if tab.kind == "table":
-                return tab
-        # Place Table after Overview when present.
-        table = MinorTab(id="research-table", label="Table", kind="table")
-        insert_at = 0
-        for i, tab in enumerate(tabs):
-            if tab.kind == "overview":
-                insert_at = i + 1
-                break
-        tabs.insert(insert_at, table)
-        # Prefer Table as the default Research landing (table-first).
-        if self.active_minor["research"] in {None, "research-overview"}:
-            self.active_minor["research"] = table.id
-        return table
 
     def list_minors(self, major: Optional[MajorTab] = None) -> list[MinorTab]:
         key = major or self.major
@@ -130,14 +112,15 @@ class ShellTabState:
                     self.active_minor[major] = existing.id
                 return existing
         if len(tabs) >= MAX_MINOR_TABS:
-            # Drop oldest non-hub/overview to make room.
+            # Drop the oldest user-opened view to make room.
             for i, existing in enumerate(tabs):
-                if existing.kind not in {"hub", "overview"}:
+                if existing.id not in PINNED_MINOR_IDS:
                     tabs.pop(i)
                     break
             else:
                 raise ValueError(f"Minor tab limit ({MAX_MINOR_TABS}) reached.")
-        tabs.append(tab)
+        notes_index = next((i for i, existing in enumerate(tabs) if existing.id == "research-notes"), len(tabs))
+        tabs.insert(notes_index, tab)
         if activate:
             self.active_minor[major] = tab.id
         return tab
@@ -145,25 +128,12 @@ class ShellTabState:
     def close_minor(self, tab_id: str, *, major: Optional[MajorTab] = None) -> Optional[str]:
         key = major or self.major
         tabs = self.minors[key]
+        if tab_id in PINNED_MINOR_IDS:
+            return self.active_minor[key]
         idx = next((i for i, t in enumerate(tabs) if t.id == tab_id), None)
         if idx is None:
             return None
-        removed = tabs.pop(idx)
-        if removed.kind in {"hub", "overview"} and not any(
-            t.kind == removed.kind for t in tabs
-        ):
-            # Never leave Data/Research without sticky landing tabs.
-            if removed.kind == "hub":
-                tabs.insert(0, MinorTab(id="data-hub", label="Data", kind="hub"))
-            elif removed.kind == "overview":
-                tabs.insert(
-                    0,
-                    MinorTab(
-                        id="research-overview",
-                        label="Overview",
-                        kind="overview",
-                    ),
-                )
+        tabs.pop(idx)
         if self.active_minor[key] == tab_id:
             if tabs:
                 pick = tabs[min(idx, len(tabs) - 1)]

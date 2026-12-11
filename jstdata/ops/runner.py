@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import time
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
@@ -39,7 +40,10 @@ _STATE_EFFECT_OPS = {
     "remark.remove",
     "note.add",
     "note.edit",
+    "note.remove",
+    "session.rename",
     "session.undo",
+    "table.evaluate",
     "query.add",
     "query.remove",
     "query.patch",
@@ -51,6 +55,8 @@ _STATE_EFFECT_OPS = {
     "investigation.duplicate",
     "investigation.remove",
     "investigation.rename",
+    "investigation.add",
+    "investigation.move",
 }
 
 # Default actor for this thread/task (TUI sets "tui"; CLI sets "cli" / "agent").
@@ -119,6 +125,7 @@ def run_operation(
     artifact_id: Optional[str] = None
     data: Any = None
     error: Optional[str] = None
+    audit_warning: Optional[str] = None
     status = "success"
 
     if use_cache and operation in _CACHEABLE_OPS:
@@ -141,29 +148,35 @@ def run_operation(
         else:
             if operation in _CACHEABLE_OPS or operation in _STATE_EFFECT_OPS:
                 if data is not None:
-                    artifact_id = log.write_artifact(
-                        operation=operation,
-                        inputs=inputs_dict,
-                        data=data,
-                    )
+                    try:
+                        artifact_id = log.write_artifact(
+                            operation=operation,
+                            inputs=inputs_dict,
+                            data=data,
+                        )
+                    except (OSError, sqlite3.Error) as exc:
+                        audit_warning = f"Operation succeeded, but its artifact was not saved: {exc}"
 
     completed_at = _utc_now()
     duration_ms = int((time.monotonic() - started) * 1000)
-    log.record_event(
-        event_id=event_id,
-        operation=operation,
-        status="success" if status == "cache_hit" else status,
-        inputs=inputs_dict,
-        started_at=started_at,
-        completed_at=completed_at,
-        duration_ms=duration_ms,
-        project_id=project_id,
-        investigation_id=investigation_id,
-        actor=resolved_actor,
-        error=error,
-        artifact_id=artifact_id,
-        cache_hit=cache_hit,
-    )
+    try:
+        log.record_event(
+            event_id=event_id,
+            operation=operation,
+            status="success" if status == "cache_hit" else status,
+            inputs=inputs_dict,
+            started_at=started_at,
+            completed_at=completed_at,
+            duration_ms=duration_ms,
+            project_id=project_id,
+            investigation_id=investigation_id,
+            actor=resolved_actor,
+            error=error,
+            artifact_id=artifact_id,
+            cache_hit=cache_hit,
+        )
+    except (OSError, sqlite3.Error) as exc:
+        audit_warning = f"Operation {status}, but its History event was not recorded: {exc}"
 
     return OperationResult(
         operation=operation,
@@ -177,4 +190,5 @@ def run_operation(
         artifact_id=artifact_id,
         cache_hit=cache_hit,
         actor=resolved_actor,
+        audit_warning=audit_warning,
     )

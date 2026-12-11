@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional, Sequence
@@ -14,6 +14,13 @@ from ..investigation.model import (
     QueryRemark,
 )
 from ..investigation.query_compose import frequency_options_for
+from ..investigation.session import Session
+from ..investigation.session_store import (
+    list_sessions,
+    load_session,
+    session_exists,
+    session_yaml_path,
+)
 from ..investigation.store import (
     investigation_path,
     investigations_dir,
@@ -187,6 +194,7 @@ class PreviewModel:
     tabs: list[InvestigationTab] = field(default_factory=list)
     # Backward-compatible alias populated from ``tabs``.
     tab_labels: list[str] = field(default_factory=list)
+    session: Optional[Session] = None
 
     def __post_init__(self) -> None:
         if self.tabs and not self.tab_labels:
@@ -251,7 +259,9 @@ class PreviewModel:
         return chart.chart_subtitle if chart else ""
 
 
-def most_recent_investigation_id(*, root: Optional[Path] = None) -> str:
+def most_recent_investigation_id(
+    *, root: Optional[Path] = None, app_dir: Optional[Path] = None
+) -> str:
     """Return the investigation id with the newest YAML mtime."""
     if root is None:
         from ..investigation.project_store import (
@@ -259,17 +269,29 @@ def most_recent_investigation_id(*, root: Optional[Path] = None) -> str:
             project_investigations_dir,
         )
 
-        pairs = list_all_investigations()
+        pairs = [
+            (project_id, inv_id)
+            for project_id, inv_id in list_all_investigations(app_dir=app_dir)
+            if (
+                project_investigations_dir(project_id, app_dir=app_dir)
+                / f"{inv_id}.yaml"
+            ).is_file()
+        ]
         if pairs:
             ranked = sorted(
                 pairs,
                 key=lambda pair: (
-                    project_investigations_dir(pair[0]) / f"{pair[1]}.yaml"
-                ).stat().st_mtime,
+                    project_investigations_dir(pair[0], app_dir=app_dir)
+                    / f"{pair[1]}.yaml"
+                )
+                .stat()
+                .st_mtime,
                 reverse=True,
             )
             return ranked[0][1]
 
+    if root is None and app_dir is not None:
+        root = app_dir / "investigations"
     ids = list_investigations(root=root)
     if not ids:
         raise InvestigationError("No investigations found.")
@@ -282,11 +304,90 @@ def most_recent_investigation_id(*, root: Optional[Path] = None) -> str:
 
 
 def resolve_investigation_id(
-    investigation_id: Optional[str], *, root: Optional[Path] = None
+    investigation_id: Optional[str],
+    *,
+    root: Optional[Path] = None,
+    app_dir: Optional[Path] = None,
 ) -> str:
     if investigation_id:
         return investigation_id
-    return most_recent_investigation_id(root=root)
+    return most_recent_investigation_id(root=root, app_dir=app_dir)
+
+
+@dataclass(frozen=True)
+class PreviewTarget:
+    """A stable local source; a Session never reads its project mirror."""
+
+    kind: str
+    id: str
+    project_id: Optional[str] = None
+    root: Optional[Path] = None
+
+    def paths(self, *, app_dir: Optional[Path] = None) -> list[Path]:
+        from ..investigation.project_store import (
+            load_project,
+            project_investigations_dir,
+            project_yaml_path,
+        )
+
+        if self.kind == "session":
+            return [session_yaml_path(self.id, app_dir=app_dir)]
+        if self.kind == "project":
+            metadata = project_yaml_path(self.id, app_dir=app_dir)
+            try:
+                project = load_project(self.id, app_dir=app_dir)
+            except InvestigationError:
+                return [metadata]
+            directory = project_investigations_dir(self.id, app_dir=app_dir)
+            return [
+                metadata,
+                *(directory / f"{iid}.yaml" for iid in project.investigations),
+            ]
+        if self.project_id is not None:
+            directory = project_investigations_dir(self.project_id, app_dir=app_dir)
+            return [directory / f"{self.id}.yaml"]
+        return [investigation_path(self.id, root=self.root)]
+
+
+def resolve_preview_target(
+    resource_id: Optional[str],
+    *,
+    app_dir: Optional[Path] = None,
+    root: Optional[Path] = None,
+) -> PreviewTarget:
+    """Select a Session first; fall back to a legacy project or investigation."""
+    from ..investigation.active import try_load_active
+    from ..investigation.project_store import find_investigation_project, project_exists
+
+    if root is not None:
+        return PreviewTarget(
+            "investigation", resolve_investigation_id(resource_id, root=root), root=root
+        )
+
+    if resource_id is None:
+        active = try_load_active(app_dir=app_dir)
+        if active:
+            for sid in (active.session, active.investigation):
+                if sid and session_exists(sid, app_dir=app_dir):
+                    return PreviewTarget("session", sid)
+        sessions = list_sessions(app_dir=app_dir)
+        if sessions:
+            return PreviewTarget("session", sessions[0])
+        if (
+            active
+            and active.project
+            and project_exists(active.project, app_dir=app_dir)
+        ):
+            return PreviewTarget("project", active.project)
+    elif session_exists(resource_id, app_dir=app_dir):
+        return PreviewTarget("session", resource_id)
+    elif project_exists(resource_id, app_dir=app_dir):
+        return PreviewTarget("project", resource_id)
+
+    inv_id = resolve_investigation_id(resource_id, app_dir=app_dir)
+    project_id = find_investigation_project(inv_id, app_dir=app_dir)
+    flat_root = app_dir / "investigations" if app_dir is not None else None
+    return PreviewTarget("investigation", inv_id, project_id=project_id, root=flat_root)
 
 
 def pick_primary_query(inv: Investigation) -> Optional[Query]:
@@ -695,22 +796,26 @@ def build_preview_model(
     *,
     root: Optional[Path] = None,
     progress: Optional[ProgressFn] = None,
+    app_dir: Optional[Path] = None,
+    project_id: Optional[str] = None,
 ) -> PreviewModel:
     """Load investigation, fetch history for each query, return a render model."""
     _emit(progress, "Resolving investigation…")
-    inv_id = resolve_investigation_id(investigation_id, root=root)
-    if root is None:
+    inv_id = resolve_investigation_id(investigation_id, root=root, app_dir=app_dir)
+    if root is None or project_id is not None:
         from ..investigation.project_store import (
             find_investigation_project,
             load_project_investigation,
             project_investigations_dir,
         )
 
-        pid = find_investigation_project(inv_id)
+        pid = project_id or find_investigation_project(inv_id, app_dir=app_dir)
         if pid is not None:
-            inv = load_project_investigation(pid, inv_id)
-            path = project_investigations_dir(pid) / f"{inv_id}.yaml"
+            inv = load_project_investigation(pid, inv_id, app_dir=app_dir)
+            path = project_investigations_dir(pid, app_dir=app_dir) / f"{inv_id}.yaml"
         else:
+            if app_dir is not None:
+                root = app_dir / "investigations"
             inv = load_investigation(inv_id, root=root)
             path = investigation_path(inv_id, root=root)
     else:
@@ -775,6 +880,73 @@ def build_preview_model(
         panels=panels,
         tabs=[tab],
         tab_labels=[tab.title],
+    )
+
+
+def build_session_preview_model(
+    client: JSTDataClient,
+    session_id: str,
+    *,
+    app_dir: Optional[Path] = None,
+    progress: Optional[ProgressFn] = None,
+) -> PreviewModel:
+    """Local query charts plus Session Notes, even with no report document."""
+    session = load_session(session_id, app_dir=app_dir)
+    path = session_yaml_path(session_id, app_dir=app_dir)
+    published = datetime.fromtimestamp(path.stat().st_mtime)
+    obs_cache: dict[str, list[Observation]] = {}
+    metric_name_cache: dict[str, str] = {}
+    panels: list[QueryPanel] = []
+    for query in sorted(session.queries.values(), key=lambda q: q.id):
+        if not query.in_report or not ((query.metric and query.entity) or query.series):
+            continue
+        _emit(progress, f"Building {_query_label(query)}…")
+        # Local previews show canonical Notes, not the legacy wire remarks.
+        panel = _build_query_panel(
+            client,
+            replace(query, annotations=None, remarks=[]),
+            fallback_series=(),
+            obs_cache=obs_cache,
+            metric_name_cache=metric_name_cache,
+            investigation_id=session.id,
+            investigation_title=session.title,
+            progress=progress,
+        )
+        if panel is not None:
+            panels.append(panel)
+    return PreviewModel(
+        investigation_id=session.id,
+        title=session.title,
+        subtitle=session.description,
+        published=published,
+        query_count=len(session.queries),
+        panels=panels,
+        session=session,
+    )
+
+
+def build_local_preview_model(
+    client: JSTDataClient,
+    target: PreviewTarget,
+    *,
+    app_dir: Optional[Path] = None,
+    progress: Optional[ProgressFn] = None,
+) -> PreviewModel:
+    if target.kind == "session":
+        return build_session_preview_model(
+            client, target.id, app_dir=app_dir, progress=progress
+        )
+    if target.kind == "project":
+        return build_project_preview_model(
+            client, target.id, app_dir=app_dir, progress=progress
+        )
+    return build_preview_model(
+        client,
+        target.id,
+        root=target.root,
+        progress=progress,
+        app_dir=app_dir,
+        project_id=target.project_id,
     )
 
 

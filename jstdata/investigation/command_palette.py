@@ -20,6 +20,22 @@ from .commands import (
 )
 from .model import Investigation
 from .nav import PaletteItem, list_palette_items, parse_goto
+from .session import Session
+
+
+_SESSION_ROUTES = {
+    "data": "Browse the catalog",
+    "research": "Open Research",
+    "history": "Open History",
+    "save view": "Save the current view as a Note",
+    "undo": "Undo the last Session change",
+    "theme dark": "Nocturne Sage",
+    "theme light": "Moss Paper",
+    "publish": "Preview and publish the Investigation",
+    "tutorial": "Browse tutorials",
+    "tips on": "Show tips",
+    "tips off": "Hide tips",
+}
 
 
 class _PaletteInput(Input):
@@ -54,32 +70,32 @@ class CommandPalette(ModalScreen[str | None]):
         max-width: 90%;
         height: auto;
         max-height: 22;
-        background: #111111;
-        border: tall #4ade80;
+        background: $surface;
+        border: tall $accent;
         padding: 1 1 1 1;
     }
 
     #cmd-input {
         width: 100%;
-        background: #0a0a0a;
-        border: solid #333;
+        background: $background;
+        border: solid $border;
         margin-bottom: 1;
     }
 
     #cmd-input.-invalid {
-        border: solid #f87171;
-        color: #f87171;
+        border: solid $error;
+        color: $error;
     }
 
     #cmd-suggestions {
         height: auto;
         max-height: 16;
-        color: #c0c0c0;
+        color: $foreground;
         padding: 0 1;
     }
 
     #cmd-hint {
-        color: #666;
+        color: $foreground-muted;
         height: 1;
         margin-top: 1;
         padding: 0 1;
@@ -104,10 +120,12 @@ class CommandPalette(ModalScreen[str | None]):
         self,
         history: list[str] | None = None,
         investigation: Investigation | None = None,
+        session: Session | None = None,
     ) -> None:
         super().__init__()
         self.history = list(history or [])
         self.investigation = investigation
+        self.session = session
         self._hist_index: int | None = None
         self._draft = ""
         self._completions: list[str] = []
@@ -163,7 +181,31 @@ class CommandPalette(ModalScreen[str | None]):
     def _candidate_list(self, text: str) -> list[str]:
         if self._completions:
             return self._completions
-        return complete_command_line(text)
+        return self._complete(text)
+
+    def _session_items(self, text: str) -> list[PaletteItem]:
+        from ..ops.session_commands import COMMANDS
+
+        routes = [PaletteItem(label, detail, label, "command") for label, detail in _SESSION_ROUTES.items()]
+        if self.session is not None:
+            routes.extend(PaletteItem(q.name or f"Query {q.id}", f"Query {q.id}", f"open query {q.id}", "query")
+                          for q in self.session.queries.values())
+            routes.extend(PaletteItem(n.title or f"Note {n.id}", f"Note {n.id}", f"open note {n.id}", "note")
+                          for n in self.session.notes.values())
+        commands = [PaletteItem(name.replace(".", " "), spec.help, name.replace(".", " "), "command")
+                    for name, spec in COMMANDS.items()]
+        needle = text.casefold().replace(".", " ")
+        if not needle:
+            return routes + commands
+        return [item for item in [*routes, *commands] if all(
+            word in f"{item.label} {item.detail} {item.line}".casefold() for word in needle.split()
+        )]
+
+    def _complete(self, text: str) -> list[str]:
+        if self.session is None:
+            return complete_command_line(text)
+        body = self._body(text)
+        return [item.line for item in self._session_items(body) if item.line.startswith(body)][:10]
 
     def _escape_markup(self, text: str) -> str:
         return text.replace("[", "\\[")
@@ -175,7 +217,7 @@ class CommandPalette(ModalScreen[str | None]):
         safe = self._escape_markup(cand)
         doc = self._escape_markup(completion_doc(cand))
         if highlighted:
-            head = f"[reverse bold #0a0a0a on #4ade80]{safe}[/]"
+            head = f"[reverse bold]{safe}[/]"
             row = f"{head}  {doc}" if doc else head
         else:
             row = f"{safe:<28}  {doc}" if doc else safe
@@ -193,10 +235,11 @@ class CommandPalette(ModalScreen[str | None]):
 
     def _palette_block(self, text: str) -> list[str]:
         """Fuzzy destination / query / command labels (VS Code-style rows)."""
-        if self.investigation is None or self._completions:
+        if self._completions or (self.session is None and self.investigation is None):
             self._palette_items = []
             return []
-        items = list_palette_items(self.investigation, self._body(text))[:12]
+        items = (self._session_items(self._body(text)) if self.session is not None else
+                 list_palette_items(self.investigation, self._body(text)))[:10]
         self._palette_items = items
         if not items:
             return []
@@ -207,7 +250,7 @@ class CommandPalette(ModalScreen[str | None]):
             label = self._escape_markup(item.label)
             detail = self._escape_markup(item.detail)
             if i == self._palette_index:
-                head = f"[reverse bold #0a0a0a on #4ade80]{label}[/]"
+                head = f"[reverse bold]{label}[/]"
             else:
                 head = f"{label:<28}"
             lines.append(f"{head}  {detail}" if detail else head)
@@ -217,6 +260,19 @@ class CommandPalette(ModalScreen[str | None]):
         body = self._body(text)
         parts = body.split(None, 1) if body else []
         palette_lines = self._palette_block(text)
+        if self.session is not None:
+            if self._completions:
+                return "\n".join(self._format_completion_row(cand, highlighted=i == self._comp_index, show_args=False)[0]
+                                 for i, cand in enumerate(self._completions))
+            if palette_lines:
+                return "\n".join(palette_lines)
+            from ..ops.session_commands import COMMANDS as SESSION_COMMANDS
+
+            for name, spec in SESSION_COMMANDS.items():
+                label = name.replace(".", " ")
+                if body.startswith(label + " ") or body.startswith(name + " "):
+                    return self._escape_markup(f"{spec.help} · {spec.fields}")
+            return "No matching command"
         completions = self._candidate_list(text)
         vim_lines: list[str] = []
         if completions:
@@ -315,7 +371,7 @@ class CommandPalette(ModalScreen[str | None]):
 
         # Freeze on first Tab; later Tabs only move within that list.
         if not self._completions:
-            self._completions = complete_command_line(current)
+            self._completions = self._complete(current)
             if not self._completions:
                 self._comp_index = -1
                 self._refresh_suggestions(current)
@@ -343,7 +399,7 @@ class CommandPalette(ModalScreen[str | None]):
         self._comp_index = -1
         self._set_input(styled)
         # Next token candidates (unhighlighted until the user Tabs).
-        self._completions = complete_command_line(styled)
+        self._completions = self._complete(styled)
         self._comp_index = -1
         self._refresh_suggestions(styled)
 
@@ -364,6 +420,18 @@ class CommandPalette(ModalScreen[str | None]):
         """Dismiss if ``raw`` is a goto or a valid : command. Else False."""
         text = raw.strip()
         if not text:
+            return False
+        if self.session is not None:
+            from ..ops.session_commands import parse_command
+
+            body = self._body(text)
+            try:
+                command = parse_command(body)
+            except ValueError:
+                command = True  # Let the host explain a recognized but malformed request.
+            if command or body in _SESSION_ROUTES or body.startswith(("open query ", "open note ")):
+                self.dismiss(body)
+                return True
             return False
         if parse_goto(text) is not None:
             self._set_input_invalid(False)

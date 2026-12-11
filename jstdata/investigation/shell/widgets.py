@@ -1,20 +1,20 @@
-"""Shell chrome widgets for the chart-first research layout."""
+"""Shell chrome for the Session's Data, Research, and History views."""
 
 from __future__ import annotations
 
 from typing import Any, Literal, Optional, Union
 
-from rich.markup import escape
+from rich.cells import cell_len
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, VerticalScroll
 from textual.message import Message
 from textual.reactive import reactive
 from textual.timer import Timer
 from textual.widgets import Input, Label, Static
 
 from ..ui_primitives import ActionButton
-from .tabs import MAJOR_LABELS, MAJOR_ORDER, MajorTab
+from .tabs import MAJOR_LABELS, MAJOR_ORDER, PINNED_MINOR_IDS, MajorTab
 
 JumpKind = Literal["queries", "workspace"]  # workspace jump aliases to queries
 # ("query", query_id) or ("resource", resource_type, resource_id)
@@ -29,13 +29,22 @@ class MajorTabBar(Static):
             self.major = major
             super().__init__()
 
+    COMPONENT_CLASSES = {"major-tab--active", "major-tab--rule"}
+
     DEFAULT_CSS = """
     MajorTabBar {
-        height: 1;
+        height: 2;
         width: 100%;
-        background: #0a0a0a;
-        color: #e5e5e5;
+        background: $background;
+        color: $secondary;
         padding: 0 1;
+    }
+    MajorTabBar > .major-tab--active {
+        color: $primary;
+        text-style: bold;
+    }
+    MajorTabBar > .major-tab--rule {
+        color: $border-blurred;
     }
     """
 
@@ -54,29 +63,29 @@ class MajorTabBar(Static):
 
     def _paint(self) -> None:
         hits: list[tuple[int, int, MajorTab]] = []
-        parts: list[str] = []
         col = 0
-        for i, major in enumerate(MAJOR_ORDER):
-            if i:
-                parts.append("  ")
-                col += 2
-            label = MAJOR_LABELS[major]
-            hint = {"data": "D", "research": "R", "history": "H"}[major]
-            plain = f" {label} {hint} "
-            start = col
-            col += len(plain)
-            hits.append((start, col, major))
-            if major == self._active:
-                parts.append(
-                    f"[bold #0a0a0a on #4ade80] {escape(label)} "
-                    f"[dim]{hint}[/] [/]"
-                )
-            else:
-                parts.append(
-                    f"[on #1a1a1a] {escape(label)} [dim]{hint}[/] [/]"
-                )
+        for major in MAJOR_ORDER:
+            end = col + cell_len(MAJOR_LABELS[major]) + 4
+            hits.append((col, end, major))
+            col = end
         self._hits = hits
-        self.update("".join(parts))
+        self.refresh()
+
+    def render(self) -> Text:
+        active = self.get_component_rich_style("major-tab--active")
+        rule = self.get_component_rich_style("major-tab--rule")
+        labels = Text(no_wrap=True, overflow="crop")
+        underline = Text(no_wrap=True, overflow="crop")
+        end = 0
+        for start, end, major in self._hits:
+            selected = major == self._active
+            labels.append(f"  {MAJOR_LABELS[major]}  ", style=active if selected else None)
+            underline.append(
+                ("━" if selected else "─") * (end - start),
+                style=active if selected else rule,
+            )
+        underline.append("─" * max(0, self.content_size.width - end), style=rule)
+        return labels.append("\n").append_text(underline)
 
     def on_click(self, event) -> None:  # noqa: ANN001
         try:
@@ -104,8 +113,8 @@ class ProjectHeader(Horizontal):
     ProjectHeader {
         height: 1;
         width: 100%;
-        background: #0f0f0f;
-        color: #e0e0e0;
+        background: $background;
+        color: $foreground;
         padding: 0 1;
         align: left middle;
     }
@@ -113,25 +122,25 @@ class ProjectHeader(Horizontal):
         width: auto;
         max-width: 80%;
         height: 1;
-        color: #e0e0e0;
+        color: $foreground;
         text-style: bold;
         padding: 0 1 0 0;
     }
     #shell-header-edit {
         width: auto;
         height: 1;
-        color: #737373;
+        color: $secondary;
         padding: 0 1;
     }
     #shell-header-edit:hover {
-        color: #86efac;
+        color: $primary;
     }
     #shell-header-input {
         display: none;
         width: 1fr;
         height: 1;
-        background: #141414;
-        color: #fafafa;
+        background: $panel;
+        color: $foreground;
         border: none;
         padding: 0 1;
     }
@@ -163,7 +172,7 @@ class ProjectHeader(Horizontal):
         yield field
 
     def set_project(self, title: str, *, commands_hint: bool = False) -> None:
-        del commands_hint  # Commands live on the pane bar chip.
+        del commands_hint  # Commands are advertised in the shared footer.
         self._title = (title or "").strip() or "Untitled"
         if self._editing:
             return
@@ -256,12 +265,12 @@ class _InvTabChip(Static):
         height: 1;
         padding: 0 1;
         margin-right: 1;
-        color: #a3a3a3;
-        background: #161616;
+        color: $secondary;
+        background: $panel;
     }
     _InvTabChip.-active {
-        color: #0a0a0a;
-        background: #4ade80;
+        color: $background;
+        background: $primary;
         text-style: bold;
     }
     _InvTabChip.-jump {
@@ -297,7 +306,7 @@ class _InvTabChip(Static):
         mark = self._mark or ""
         name = f"{self._label}{mark}"
         if self.jump_index is not None:
-            text = f"[bold #fbbf24]{self.jump_index}[/] {name}"
+            text = f"[bold]{self.jump_index}[/] {name}"
         else:
             text = name
         self.update(text)
@@ -324,7 +333,7 @@ class TabBar(Horizontal):
         width: 1fr;
         layout: horizontal;
         align: right middle;
-        background: #0c0c0c;
+        background: $surface;
         padding: 0 0 0 1;
         overflow-x: auto;
     }
@@ -332,7 +341,7 @@ class TabBar(Horizontal):
         display: none;
     }
     TabBar.-jump _InvTabChip {
-        color: #e5e5e5;
+        color: $foreground;
     }
     """
 
@@ -481,14 +490,7 @@ class TabBar(Horizontal):
 
 
 class PaneBar(Static):
-    """Chrome strip: Commands chip left, always-on tabs + ``+`` right.
-
-    Left: Commands (``:``). Search is ``/`` (not a chip). Tabs always paint
-    (even one). Each tab gets a close ``×`` when there are 2+ tabs. Trailing
-    ``+`` opens a new tab. Shift+T enters a tab menu (numbers / N / X).
-
-    Painted as a Static — docked/top Horizontals clip to height 0.
-    """
+    """Vertical minor-view rail (Data and Research, not History)."""
 
     class Commands(Message):
         pass
@@ -506,18 +508,26 @@ class PaneBar(Static):
             self.investigation_id = investigation_id
             super().__init__()
 
-    _HIT_COMMANDS = "commands"
-    _HIT_TAB = "tab"
-    _HIT_CLOSE = "close"
-    _HIT_NEW = "new_tab"
+    COMPONENT_CLASSES = {"pane-bar--active", "pane-bar--caption", "pane-bar--hover"}
 
     DEFAULT_CSS = """
     PaneBar {
-        height: 1;
+        height: auto;
         width: 100%;
-        background: #0c0c0c;
-        color: #e5e5e5;
-        padding: 0 1;
+        background: $surface;
+        color: $foreground;
+    }
+    PaneBar > .pane-bar--active {
+        background: $surface-active;
+        color: $primary;
+        text-style: bold;
+    }
+    PaneBar > .pane-bar--caption {
+        color: $secondary;
+    }
+    PaneBar > .pane-bar--hover {
+        background: $boost;
+        color: $foreground;
     }
     """
 
@@ -528,12 +538,11 @@ class PaneBar(Static):
         self._active: Optional[str] = None
         self._marks: dict[str, str] = {}
         self._jumping = False
-        # (start, end, kind, investigation_id|None)
-        self._hits: list[tuple[int, int, str, Optional[str]]] = []
         self._jump_targets: list[str] = []
+        self._hover_row: Optional[int] = None
 
     def on_mount(self) -> None:
-        self._paint()
+        self._sync_visibility()
 
     def set_tabs(
         self,
@@ -543,19 +552,36 @@ class PaneBar(Static):
         active: Optional[str],
         marks: Optional[dict[str, str]] = None,
     ) -> None:
+        marks = marks or {}
+        if (order, labels, active, marks) == (self._order, self._labels, self._active, self._marks):
+            self._sync_visibility()
+            return
         self._order = list(order)
         self._labels = dict(labels)
         self._active = active
-        self._marks = dict(marks or {})
+        self._marks = dict(marks)
         if self._jumping:
-            self._jump_targets = list(self._order[:9])
-        self._paint()
+            if self._order:
+                self._jump_targets = list(self._order[:9])
+            else:
+                self.cancel_jump()
+        self._sync_visibility()
+        self.refresh(layout=True)
+
+    def _sync_visibility(self) -> None:
+        self.display = bool(self._order)
+        for ancestor in self.ancestors:
+            if ancestor.id == "shell-navigation":
+                ancestor.set_class(not self._order, "-no-minors")
+                break
 
     def start_jump(self) -> bool:
-        """Open the tab menu. Always ok — even one tab (N adds, X blocked)."""
+        """Number the minor views when the current major supports them."""
+        if not self._order:
+            return False
         self._jumping = True
         self._jump_targets = list(self._order[:9])
-        self._paint()
+        self.refresh()
         return True
 
     def cancel_jump(self) -> bool:
@@ -563,7 +589,7 @@ class PaneBar(Static):
             return False
         self._jumping = False
         self._jump_targets = []
-        self._paint()
+        self.refresh()
         return True
 
     def handle_digit(self, digit: int) -> bool:
@@ -583,119 +609,61 @@ class PaneBar(Static):
         self.post_message(self.TabSelected(inv_id))
         return True
 
-    @staticmethod
-    def _chip(plain: str, *, key: str) -> tuple[str, str]:
-        """Return (plain_with_padding, markup) for a left action chip."""
-        body = f" {plain} "
-        # Key hint stays dim inside the chip.
-        if plain.endswith(f" {key}"):
-            label = plain[: -len(f" {key}")]
-            shown = (
-                f"[on #2a2a2a] {label} [dim]{key}[/] [/]"
+    def render(self) -> Text:
+        # Text is constructed at render time so theme changes and terminal
+        # resizes update both highlighted rows and clipped Unicode labels.
+        width = self.content_size.width or 24
+        active = self.get_component_rich_style("pane-bar--active")
+        caption = self.get_component_rich_style("pane-bar--caption")
+        hover = self.get_component_rich_style("pane-bar--hover")
+        rows = [Text("  VIEWS", style=caption)]
+        for i, view_id in enumerate(self._order, start=1):
+            can_close = len(self._order) > 1 and view_id not in PINNED_MINOR_IDS
+            selected = view_id == self._active
+            style = active if selected else hover if i == self._hover_row else None
+            marker = "▌" if selected else " "
+            key = f"{i} " if self._jumping and i <= 9 else ""
+            label = " ".join(
+                f"{self._labels.get(view_id, view_id)}{self._marks.get(view_id, '')}".split()
             )
-        else:
-            shown = f"[on #2a2a2a]{body}[/]"
-        return body, shown
+            row = Text(f"{marker} {key}{label}", style=style)
+            row.truncate(max(0, width - (3 if can_close else 1)), overflow="ellipsis", pad=True)
+            row.append(" × " if can_close else " ")
+            rows.append(row)
+        if "research-overview" not in self._order:
+            rows.append(
+                Text("  + New view", style=hover if self._hover_row == len(rows) else caption)
+            )
+        return Text("\n", no_wrap=True, overflow="crop").join(rows)
 
-    def _paint(self) -> None:
-        hits: list[tuple[int, int, str, Optional[str]]] = []
-        parts: list[str] = []
-        col = 0
+    def on_mouse_move(self, event) -> None:  # noqa: ANN001
+        row = event.screen_y - self.content_region.y
+        if row != self._hover_row:
+            self._hover_row = row
+            self.refresh()
 
-        def emit(plain: str, shown: str, kind: str, inv: Optional[str] = None) -> None:
-            nonlocal col
-            start = col
-            col += len(plain)
-            hits.append((start, col, kind, inv))
-            parts.append(shown)
-
-        def gap(n: int = 1) -> None:
-            nonlocal col
-            col += n
-            parts.append(" " * n)
-
-        # Left action chip — Commands only (Search is ``/``).
-        body, shown = self._chip("Commands :", key=":")
-        emit(body, shown, self._HIT_COMMANDS)
-
-        gap(3)
-
-        can_close = len(self._order) > 1
-        for i, inv_id in enumerate(self._order, start=1):
-            if i > 1:
-                gap(1)
-            label = str(self._labels.get(inv_id, inv_id))
-            mark = str(self._marks.get(inv_id, ""))
-            safe = escape(label) + escape(mark)
-            active = inv_id == self._active
-            if self._jumping and i <= 9:
-                core_plain = f"{i} {label}{mark}"
-                core_shown = f"[bold #fbbf24]{i}[/] {safe}"
-            else:
-                core_plain = f"{label}{mark}"
-                core_shown = safe
-
-            if active:
-                tab_plain = f" {core_plain} "
-                tab_shown = f"[bold #0a0a0a on #4ade80] {core_shown} [/]"
-            else:
-                tab_plain = f" {core_plain} "
-                tab_shown = f"[on #1a1a1a] {core_shown} [/]"
-
-            emit(tab_plain, tab_shown, self._HIT_TAB, inv_id)
-
-            if can_close:
-                close_plain = "×"
-                close_shown = "[dim #a3a3a3]×[/]" if not active else "[#0a0a0a on #4ade80]×[/]"
-                # Keep close visually attached to the tab chip.
-                if active:
-                    # Active chip already closed; paint × as its own hit after.
-                    close_shown = "[bold #0a0a0a on #4ade80] ×[/]"
-                    close_plain = " ×"
-                else:
-                    close_shown = "[on #1a1a1a dim] ×[/]"
-                    close_plain = " ×"
-                emit(close_plain, close_shown, self._HIT_CLOSE, inv_id)
-
-        # Trailing + always available for a new tab.
-        gap(1)
-        plus_plain = " + "
-        plus_shown = (
-            "[bold #fbbf24 on #2a2a2a] + [/]"
-            if self._jumping
-            else "[on #2a2a2a] + [/]"
-        )
-        emit(plus_plain, plus_shown, self._HIT_NEW)
-
-        self._hits = hits
-        self.update("".join(parts))
+    def on_leave(self) -> None:
+        self._hover_row = None
+        self.refresh()
 
     def on_click(self, event) -> None:  # noqa: ANN001
-        try:
-            local_x = event.screen_x - self.region.x - 1  # padding 0 1
-        except Exception:  # noqa: BLE001
+        row = event.screen_y - self.content_region.y
+        n = len(self._order)
+        if not 1 <= row <= n + 1 or not n:
             return
-        if local_x < 0:
-            return
-        for start, end, action, inv in self._hits:
-            if not (start <= local_x < end):
-                continue
-            if action == self._HIT_COMMANDS:
-                self.post_message(self.Commands())
-            elif action == self._HIT_NEW:
-                if self._jumping:
-                    self.cancel_jump()
-                self.post_message(self.NewTab())
-            elif action == self._HIT_TAB and inv:
-                if self._jumping:
-                    self.cancel_jump()
-                self.post_message(self.TabSelected(inv))
-            elif action == self._HIT_CLOSE and inv:
-                if self._jumping:
-                    self.cancel_jump()
-                self.post_message(self.TabClose(inv))
-            event.stop()
-            return
+        self.cancel_jump()
+        if row == n + 1:
+            if "research-overview" in self._order:
+                return
+            self.post_message(self.NewTab())
+        else:
+            view_id = self._order[row - 1]
+            local_x = event.screen_x - self.content_region.x
+            if n > 1 and view_id not in PINNED_MINOR_IDS and local_x >= self.content_size.width - 3:
+                self.post_message(self.TabClose(view_id))
+            else:
+                self.post_message(self.TabSelected(view_id))
+        event.stop()
 
 
 def _sidebar_owner(node: Any) -> Optional["ResearchSidebar"]:
@@ -715,48 +683,8 @@ def _clicked_remove(event: Any) -> bool:
     return False
 
 
-class _SidebarOverviewRow(Static):
-    """Permanent Overview destination — opens investigation/report home."""
-
-    DEFAULT_CSS = """
-    _SidebarOverviewRow {
-        height: 1;
-        width: 100%;
-        padding: 0 1;
-        color: #d4d4d4;
-        background: #0c0c0c;
-    }
-    _SidebarOverviewRow:hover {
-        background: #1a1a1a;
-        color: #fafafa;
-    }
-    _SidebarOverviewRow.-active {
-        background: #1a3a2a;
-        border-left: solid #4ade80;
-        color: #86efac;
-        text-style: bold;
-    }
-    """
-
-    def __init__(self, *, active: bool = False, id: Optional[str] = None) -> None:
-        super().__init__("  Overview", id=id)
-        self.active = active
-
-    def on_mount(self) -> None:
-        self.set_class(self.active, "-active")
-
-    def set_active(self, active: bool) -> None:
-        self.active = active
-        self.set_class(active, "-active")
-
-    def on_click(self) -> None:
-        sidebar = _sidebar_owner(self)
-        if sidebar is not None:
-            sidebar.post_message(ResearchSidebar.OverviewSelected())
-
-
 class _SidebarQueryRow(Static):
-    """Clickable query row — draft is always the pinned slot; saved sit below.
+    """Clickable Session query row.
 
     Chevron toggles nested membership; title click opens analytical Research.
     """
@@ -766,15 +694,11 @@ class _SidebarQueryRow(Static):
         query_id: int,
         label: str,
         *,
-        draft: bool,
-        empty: bool = False,
         active: bool = False,
         expanded: bool = False,
     ) -> None:
         super().__init__()
         self.query_id = query_id
-        self.draft = draft
-        self.empty = empty
         self.active = active
         self.expanded = expanded
         self._label = label
@@ -788,27 +712,11 @@ class _SidebarQueryRow(Static):
                 classes="sidebar-q-chevron",
                 markup=False,
             )
-            with Vertical(classes="sidebar-q-body"):
-                if self.draft:
-                    yield Label("DRAFT", classes="sidebar-q-kicker")
-                    if self.empty or not self._label:
-                        yield Label(
-                            "[dim]Empty · / to search[/]",
-                            classes="sidebar-q-title",
-                            markup=True,
-                        )
-                    else:
-                        yield Label(
-                            Text(self._label),
-                            classes="sidebar-q-title",
-                            markup=False,
-                        )
-                else:
-                    yield Label(
-                        Text(self._label or f"Query {self.query_id}"),
-                        classes="sidebar-q-title",
-                        markup=False,
-                    )
+            yield Label(
+                Text(self._label),
+                classes="sidebar-q-title",
+                markup=False,
+            )
             yield Label("···", classes="sidebar-query-menu")
 
     def on_mount(self) -> None:
@@ -829,7 +737,7 @@ class _SidebarQueryRow(Static):
             num.update(" ")
             self.remove_class("-jump")
         else:
-            num.update(f"[bold #fbbf24]{index}[/]")
+            num.update(f"[bold]{index}[/]")
             self.add_class("-jump")
 
     def on_click(self, event) -> None:  # noqa: ANN001
@@ -853,12 +761,13 @@ class _SidebarQueryRow(Static):
             pass
         # Also treat clicks near the left edge (chevron column) as expand.
         try:
-            if getattr(event, "x", 10) is not None and int(event.x) <= 5:
+            if event.screen_x - self.region.x <= 5:
                 event.stop()
                 sidebar.toggle_query_expand(self.query_id)
                 return
         except Exception:  # noqa: BLE001
             pass
+        event.stop()
         sidebar.activate_query(self.query_id)
 
 
@@ -879,8 +788,8 @@ class _SidebarActiveKindHeader(Static):
         height: 1;
         width: 100%;
         padding: 0 1 0 2;
-        background: #080808;
-        border-left: solid #27272a;
+        background: $surface;
+        border-left: solid $border-blurred;
     }
     _SidebarActiveKindHeader .sqc-kind-row {
         height: 1;
@@ -888,18 +797,18 @@ class _SidebarActiveKindHeader(Static):
     }
     _SidebarActiveKindHeader .sqc-kind-label {
         width: 1fr;
-        color: #52525b;
+        color: $secondary;
         text-style: bold;
         height: 1;
     }
     _SidebarActiveKindHeader ActionButton.-ghost {
-        color: #86efac;
-        background: #080808;
+        color: $primary;
+        background: $surface;
         text-style: none;
         height: 1;
     }
     _SidebarActiveKindHeader ActionButton.-ghost:hover {
-        color: #bbf7d0;
+        color: $primary;
         text-style: bold;
     }
     """
@@ -941,11 +850,11 @@ class _SidebarActiveItem(Static):
         max-height: 1;
         width: 100%;
         padding: 0 1 0 2;
-        background: #080808;
-        border-left: solid #27272a;
+        background: $surface;
+        border-left: solid $border-blurred;
     }
     _SidebarActiveItem:hover {
-        background: #121212;
+        background: $boost;
     }
     _SidebarActiveItem .sqc-item-row {
         height: 100%;
@@ -954,27 +863,27 @@ class _SidebarActiveItem(Static):
     _SidebarActiveItem .sqc-item-mark {
         width: 2;
         height: 1;
-        color: #3f3f46;
+        color: $secondary;
         content-align: left middle;
     }
     _SidebarActiveItem .sqc-item-label {
         width: 1fr;
-        color: #a1a1aa;
+        color: $secondary;
         height: 1;
         content-align: left middle;
     }
     _SidebarActiveItem .sidebar-remove {
         width: auto;
-        color: #3f3f46;
+        color: $secondary;
         height: 1;
         padding: 0 1;
         content-align: right middle;
     }
     _SidebarActiveItem:hover .sqc-item-label {
-        color: #e4e4e7;
+        color: $foreground;
     }
     _SidebarActiveItem:hover .sidebar-remove {
-        color: #f87171;
+        color: $error;
     }
     """
 
@@ -1013,10 +922,10 @@ class _SidebarActiveEmpty(Static):
     _SidebarActiveEmpty {
         height: 1;
         width: 100%;
-        color: #3f3f46;
+        color: $secondary;
         padding: 0 1 0 5;
-        background: #080808;
-        border-left: solid #27272a;
+        background: $surface;
+        border-left: solid $border-blurred;
     }
     """
 
@@ -1065,7 +974,7 @@ class _SidebarResourceRow(Static):
             num.update(" ")
             self.remove_class("-jump")
         else:
-            num.update(f"[bold #fbbf24]{index}[/]")
+            num.update(f"[bold]{index}[/]")
             self.add_class("-jump")
 
     def on_click(self, event) -> None:  # noqa: ANN001
@@ -1117,9 +1026,6 @@ class ResearchSidebar(Static):
             self.query_id = query_id
             super().__init__()
 
-    class OverviewSelected(Message):
-        """User chose the permanent Overview destination."""
-
     class QueryMenu(Message):
         def __init__(self, query_id: int, label: str) -> None:
             self.query_id = query_id
@@ -1127,7 +1033,7 @@ class ResearchSidebar(Static):
             super().__init__()
 
     class NewQuery(Message):
-        """User asked to create / focus a draft query."""
+        """User asked to create a query."""
 
     class QueryExpandToggled(Message):
         def __init__(self, query_id: int, expanded: bool) -> None:
@@ -1141,8 +1047,8 @@ class ResearchSidebar(Static):
     ResearchSidebar {
         width: 34;
         height: 100%;
-        background: #0c0c0c;
-        border-right: solid #222;
+        background: $surface;
+        border-right: solid $border-blurred;
         padding: 0 0 0 0;
     }
     ResearchSidebar.-collapsed {
@@ -1152,15 +1058,8 @@ class ResearchSidebar(Static):
         display: none;
     }
     ResearchSidebar.-jump-queries #sidebar-queries-kicker {
-        color: #fbbf24;
+        color: $warning;
         text-style: bold;
-    }
-    #sidebar-inv-kicker {
-        color: #52525b;
-        text-style: bold;
-        height: 1;
-        padding: 0 1;
-        margin-top: 1;
     }
     #sidebar-queries-header {
         height: 1;
@@ -1170,7 +1069,7 @@ class ResearchSidebar(Static):
         align: left middle;
     }
     #sidebar-queries-kicker {
-        color: #a0a0a0;
+        color: $secondary;
         text-style: bold;
         height: 1;
         width: 1fr;
@@ -1180,17 +1079,17 @@ class ResearchSidebar(Static):
     }
     #sidebar-query-list {
         height: 1fr;
-        background: #0c0c0c;
+        background: $surface;
         padding: 0 0 0 0;
     }
     .sidebar-q-chevron {
         width: 2;
         height: 1;
-        color: #737373;
+        color: $secondary;
         content-align: center middle;
     }
     _SidebarQueryRow.-expanded .sidebar-q-chevron {
-        color: #86efac;
+        color: $primary;
     }
     .sidebar-row {
         height: 100%;
@@ -1199,58 +1098,45 @@ class ResearchSidebar(Static):
     .sidebar-jump-num {
         width: 3;
         height: 1;
-        color: #fbbf24;
+        color: $warning;
         text-style: bold;
         content-align: center middle;
     }
     _SidebarQueryRow {
-        height: 3;
-        min-height: 3;
-        max-height: 3;
+        height: 1;
         width: 100%;
         padding: 0 1;
-        background: #111111;
-        border-left: solid #111111;
+        background: $panel;
+        border-left: solid $panel;
         margin-bottom: 0;
     }
     _SidebarQueryRow:hover {
-        background: #1a1a1a;
-        border-left: solid #525252;
+        background: $boost;
+        border-left: solid $border-blurred;
     }
     _SidebarQueryRow.-active {
-        background: #1a3a2a;
-        border-left: solid #4ade80;
+        background: $surface-active;
+        border-left: solid $primary;
     }
     _SidebarQueryRow.-jump {
-        background: #1a1a12;
-        border-left: solid #fbbf24;
-    }
-    .sidebar-q-body {
-        height: 3;
-        width: 1fr;
-    }
-    .sidebar-q-kicker {
-        height: 1;
-        color: #666;
-        text-style: bold;
-    }
-    _SidebarQueryRow.-active .sidebar-q-kicker {
-        color: #86efac;
+        background: $warning-muted;
+        border-left: solid $warning;
     }
     .sidebar-q-title {
         height: 1;
-        color: #f4f4f5;
+        width: 1fr;
+        color: $foreground;
         text-style: bold;
     }
     .sidebar-section {
         height: 1;
         width: 100%;
-        color: #555;
+        color: $secondary;
         padding: 0 1 0 4;
         margin-top: 1;
     }
     .sidebar-section-strong {
-        color: #86efac;
+        color: $primary;
         padding: 0 1 0 1;
         margin-top: 0;
         text-style: bold;
@@ -1261,39 +1147,39 @@ class ResearchSidebar(Static):
         max-height: 2;
         width: 100%;
         padding: 0 1;
-        border-left: solid #0c0c0c;
+        border-left: solid $surface;
     }
     _SidebarResourceRow:hover {
-        background: #161616;
-        border-left: solid #666;
+        background: $panel;
+        border-left: solid $secondary;
     }
     _SidebarResourceRow.-jump {
-        background: #1a1a12;
-        border-left: solid #fbbf24;
+        background: $warning-muted;
+        border-left: solid $warning;
     }
     .sidebar-res-title {
         width: 1fr;
         height: 1;
-        color: #d8d8d8;
+        color: $foreground;
         content-align: left middle;
     }
     .sidebar-remove {
         width: 3;
         height: 1;
-        color: #f87171;
+        color: $error;
         text-style: bold;
         content-align: center middle;
         dock: right;
     }
     .sidebar-remove:hover {
-        color: #fecaca;
-        background: #3f1d1d;
+        color: $error;
+        background: $error-muted;
     }
     .sidebar-remove.-armed {
         width: auto;
         min-width: 7;
-        color: #fecaca;
-        background: #7f1d1d;
+        color: $error;
+        background: $error-muted;
         text-style: bold;
         padding: 0 1;
     }
@@ -1301,20 +1187,20 @@ class ResearchSidebar(Static):
         margin-top: 0;
     }
     _SidebarQueryRow.-armed-remove, _SidebarResourceRow.-armed-remove {
-        background: #2a1212;
-        border-left: solid #f87171;
+        background: $error-muted;
+        border-left: solid $error;
     }
     .sidebar-query-menu {
         width: 3;
         height: 1;
-        color: #737373;
+        color: $secondary;
         text-style: bold;
         content-align: center middle;
         dock: right;
     }
     .sidebar-query-menu:hover {
-        color: #e5e5e5;
-        background: #262626;
+        color: $foreground;
+        background: $boost;
     }
     """
 
@@ -1325,7 +1211,6 @@ class ResearchSidebar(Static):
         self._jump_kind: Optional[JumpKind] = None
         self._jump_targets: list[Any] = []
         self._active_query_id: Optional[int] = None
-        self._overview_active = False
         self._pending_queries: Optional[list[dict[str, Any]]] = None
         self._expanded_query_ids: set[int] = set()
         self._queries_running = False
@@ -1334,8 +1219,6 @@ class ResearchSidebar(Static):
         self._armed_timer: Optional[Timer] = None
 
     def compose(self) -> ComposeResult:
-        yield Label("INVESTIGATION", id="sidebar-inv-kicker")
-        yield _SidebarOverviewRow(id="sidebar-overview")
         with Horizontal(id="sidebar-queries-header"):
             yield Label("Queries", id="sidebar-queries-kicker")
             yield ActionButton(
@@ -1352,15 +1235,8 @@ class ResearchSidebar(Static):
     def activate_query(self, query_id: int) -> None:
         self.cancel_jump()
         self.clear_armed_remove()
-        self._overview_active = False
         # Opening a query expands its membership under the row.
         self._expanded_query_ids.add(int(query_id))
-        try:
-            self.query_one("#sidebar-overview", _SidebarOverviewRow).set_active(
-                False
-            )
-        except Exception:  # noqa: BLE001
-            pass
         self.post_message(self.QuerySelected(query_id))
 
     def toggle_query_expand(self, query_id: int) -> None:
@@ -1558,19 +1434,18 @@ class ResearchSidebar(Static):
         queries: list[dict[str, Any]],
         *,
         active_query_id: Optional[int] = None,
-        overview_active: bool = False,
     ) -> None:
-        """``queries`` items: ``{id, name, in_report, empty?}``."""
+        """Show all queries and the membership of expanded rows."""
+        if self._active_query_id == active_query_id and self._pending_queries == queries:
+            return
+        if active_query_id is not None and active_query_id != self._active_query_id:
+            self._expanded_query_ids.add(int(active_query_id))
         self._active_query_id = active_query_id
-        self._overview_active = overview_active
         self._pending_queries = list(queries)
         n = len(queries)
         try:
             self.query_one("#sidebar-queries-kicker", Label).update(
                 f"Queries ({n})" if n else "Queries"
-            )
-            self.query_one("#sidebar-overview", _SidebarOverviewRow).set_active(
-                overview_active
             )
         except Exception:  # noqa: BLE001
             pass
@@ -1636,32 +1511,24 @@ class ResearchSidebar(Static):
                 if self._armed_remove and self._armed_remove[0] == "query":
                     self.clear_armed_remove()
                 active_query_id = self._active_query_id
-                if active_query_id is not None:
-                    self._expanded_query_ids.add(int(active_query_id))
                 listing = self.query_one("#sidebar-query-list", VerticalScroll)
                 await listing.remove_children()
                 if not self.is_mounted:
                     return
                 if token != self._queries_token:
                     continue
-                drafts = [q for q in queries if not q.get("in_report")]
-                saved = [q for q in queries if q.get("in_report")]
-                drafts.sort(key=lambda q: int(q["id"]))
-                draft = drafts[-1] if drafts else None
+                self._expanded_query_ids.intersection_update(
+                    int(q["id"]) for q in queries
+                )
                 widgets: list[Static] = []
-
-                def _add_query_block(q: dict[str, Any], *, draft: bool) -> None:
+                for q in queries:
                     qid = int(q["id"])
-                    label = str(q.get("name") or "")
-                    if not draft and not label:
-                        label = f"Query {qid}"
+                    label = str(q.get("name") or f"Query {qid}")
                     expanded = qid in self._expanded_query_ids
                     widgets.append(
                         _SidebarQueryRow(
                             qid,
                             label,
-                            draft=draft,
-                            empty=bool(q.get("empty")) or (draft and not label),
                             active=active_query_id == qid,
                             expanded=expanded,
                         )
@@ -1669,10 +1536,6 @@ class ResearchSidebar(Static):
                     if expanded:
                         self._append_query_membership(widgets, q)
 
-                if draft is not None:
-                    _add_query_block(draft, draft=True)
-                for q in saved:
-                    _add_query_block(q, draft=False)
                 if widgets:
                     await listing.mount(*widgets)
                 if self._jump_kind == "queries":
@@ -1681,7 +1544,3 @@ class ResearchSidebar(Static):
                     return
         finally:
             self._queries_running = False
-
-    def refresh_workspace(self, **_kwargs: Any) -> None:
-        """No-op: workspace + CURRENT QUERY blocks removed from the sidebar."""
-        return

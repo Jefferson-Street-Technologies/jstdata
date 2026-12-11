@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from rich.markup import escape
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Input, Label
 
@@ -21,24 +23,33 @@ from ..investigation.shell import (
 class BaseScreen(Screen):
     """Action screen with persistent research shell chrome.
 
-    Layout: session header → major tabs → pane bar (minor tabs) →
-    (sidebar | body) → footer. Subclasses implement :meth:`compose_body`.
+    Layout: session header → major tabs → (minor rail | body) → footer.
+    Subclasses implement :meth:`compose_body`.
 
     Major tabs: Data / Research / History (click or Shift+D/R/H).
     Minor tabs: click or digits 1–9 (cap 9). ``+`` / ``N`` opens a new
     minor tab in Data/Research. ``Q`` / ``w`` still number sidebar rows.
     """
 
-    # Keep the footer minimal — Commands chip on the pane bar; Search is ``/``.
+    # Local screens can override the contextual hints. Global keys stay in the
+    # shared one-line footer regardless of the current action.
+    GLOBAL_KEYS = (
+        "[bold]/[/bold] Search",
+        "[bold]:[/bold] Commands",
+        "[bold]?[/bold] Help",
+        "[bold]Esc[/bold] Back",
+        "[bold]q[/bold] Quit",
+    )
     FOOTER_SHOW_HOME: bool = False
     FOOTER_CHROME: tuple[str, ...] = (
         "[bold]/[/bold] Search",
-        "[bold]:[/bold] Assistant / commands",
+        "[bold]:[/bold] Commands",
         "[bold]Esc[/bold] Back",
     )
 
     # Shell-level bindings (host also owns some; these help when focus is here).
     BINDINGS = [
+        Binding("question_mark", "shell_context_help", "Contextual help", show=False),
         Binding("slash", "shell_search", "Search", show=False),
         Binding("F", "shell_feedback", "Feedback", show=False),
         Binding("N", "shell_new_tab", "New tab", show=False),
@@ -77,7 +88,8 @@ class BaseScreen(Screen):
 
     DEFAULT_CSS = """
     BaseScreen {
-        background: #0a0a0a;
+        background: $background;
+        color: $foreground;
         layout: vertical;
         layers: assistant;
     }
@@ -88,24 +100,42 @@ class BaseScreen(Screen):
     }
 
     #shell-major-tabs {
-        height: 1;
-        min-height: 1;
-        max-height: 1;
-        width: 100%;
-    }
-
-    /* Full-width strip between major tabs and sidebar|main.
-       Must stay in normal flow (not dock) — docked Horizontals collapse to height 0. */
-    #shell-pane-bar {
-        height: 1;
-        min-height: 1;
-        max-height: 1;
+        height: 2;
         width: 100%;
     }
 
     #shell-main {
         height: 1fr;
         width: 100%;
+    }
+
+    #shell-navigation {
+        width: 28;
+        max-width: 32%;
+        height: 1fr;
+        background: $surface;
+        border-right: solid $border-blurred;
+    }
+
+    #shell-navigation.-no-minors {
+        display: none;
+    }
+
+    #shell-minor-scroll {
+        height: auto;
+        max-height: 65%;
+        scrollbar-size-vertical: 1;
+        border-bottom: solid $border-blurred;
+    }
+
+    #shell-minor-scroll:focus {
+        border-bottom: solid $primary;
+    }
+
+    #shell-sidebar {
+        width: 100%;
+        height: 1fr;
+        border-right: none;
     }
 
     #shell-body {
@@ -117,37 +147,55 @@ class BaseScreen(Screen):
         dock: bottom;
         height: auto;
         width: 100%;
-        background: #0f0f0f;
+        background: $surface;
     }
 
     #cmd-bar {
-        height: 3;
-        background: #0f0f0f;
-        border-top: solid #4ade80;
+        height: 1;
         align: left middle;
         padding: 0 1;
     }
 
-    #shell-footer.-bug-open #cmd-bar,
-    #shell-footer.-asst-open #cmd-bar {
-        border-top: solid #333;
+    #shell-help {
+        display: none;
+        height: auto;
+        max-height: 35vh;
+        padding: 0 1;
+        border-top: solid $border-blurred;
+        background: $panel;
+        scrollbar-size-vertical: 1;
     }
 
     #help-hint {
-        color: #888;
+        /* Kept for older screens that still call refresh_footer directly. */
+        display: none;
+    }
+
+    #shell-global-keys {
+        color: $secondary;
         width: 1fr;
+        height: 1;
         overflow: hidden;
+    }
+
+    #shell-help-keys {
+        width: 1fr;
+        height: auto;
     }
 
     #bug-report-hint {
         width: auto;
-        color: #fbbf24;
+        color: $secondary;
         text-style: bold;
         padding: 0 1;
     }
 
+    #bug-report-hint:hover {
+        color: $primary;
+    }
+
     #shell-footer.-bug-open #bug-report-hint {
-        color: #888;
+        color: $secondary;
         text-style: none;
     }
     """
@@ -159,9 +207,11 @@ class BaseScreen(Screen):
         if self.SHELL_ENABLED:
             yield ProjectHeader(id="shell-header")
             yield MajorTabBar(id="shell-major-tabs")
-            yield PaneBar(id="shell-pane-bar")
             with Horizontal(id="shell-main"):
-                yield ResearchSidebar(id="shell-sidebar")
+                with Vertical(id="shell-navigation", classes="-no-minors"):
+                    with VerticalScroll(id="shell-minor-scroll", can_focus=False):
+                        yield PaneBar(id="shell-pane-bar")
+                    yield ResearchSidebar(id="shell-sidebar")
                 with Vertical(id="shell-body"):
                     yield from self.compose_body()
         else:
@@ -169,13 +219,12 @@ class BaseScreen(Screen):
         with Vertical(id="shell-footer"):
             yield AssistantPanel()
             yield BugReportPanel()
+            with VerticalScroll(id="shell-help", can_focus=False):
+                yield Label("", id="shell-help-keys", markup=False)
             with Horizontal(id="cmd-bar"):
+                yield Label("  ·  ".join(self.GLOBAL_KEYS), id="shell-global-keys")
                 yield Label("", id="help-hint", markup=True)
-                yield Label(
-                    "[Report issue]  !",
-                    id="bug-report-hint",
-                    markup=False,
-                )
+                yield Label("! Issue", id="bug-report-hint", markup=False)
 
     def compose_body(self) -> ComposeResult:
         """Yield the screen body above the shared footer."""
@@ -233,18 +282,38 @@ class BaseScreen(Screen):
         return f"[dim]Capturing[/] [bold]{kind}[/] [dim]replication data[/]"
 
     def refresh_footer(self) -> None:
-        """Rebuild the footer from status + action keys + shared chrome."""
-        parts: list[str] = []
-        if self.FOOTER_SHOW_HOME:
-            parts.append("[bold]H[/bold] home")
-        parts.extend(self.footer_status())
-        parts.extend(self.footer_action_keys())
-        parts.extend(self.FOOTER_CHROME)
-        try:
-            self.query_one("#help-hint", Label).update(" // ".join(parts))
-        except Exception:  # noqa: BLE001
-            pass
+        """Sync transient controls without adding screen-local keys to the footer."""
+        self.refresh_context_help()
         self.refresh_bug_report_chrome()
+
+    def refresh_context_help(self) -> None:
+        if not self.is_mounted or not self.query_one("#shell-help").display:
+            return
+        caption = self.shell_breadcrumb().strip() or "Current view"
+        local_keys = self.footer_action_keys()
+        if self.FOOTER_CHROME != BaseScreen.FOOTER_CHROME:
+            local_keys = [*local_keys, *self.FOOTER_CHROME]
+        # Older screens encode fixed dark-theme colors in footer hints. Keep
+        # their text, with the drawer's own theme-aware formatting.
+        keys = dict.fromkeys(Text.from_markup(hint).plain for hint in local_keys)
+        if not keys:
+            for binding in type(self).BINDINGS:
+                if isinstance(binding, Binding) and binding not in BaseScreen.BINDINGS:
+                    keys[f"{binding.key_display or binding.key} {binding.description}"] = None
+
+        text = Text.from_markup(f"[bold]{escape(caption)}[/bold]")
+        if keys:
+            text.append("\n" + "  ·  ".join(keys))
+        if self.SHELL_ENABLED:
+            text.append("\nShift+D/R/H  Major views")
+            if self.query_one("#shell-pane-bar", PaneBar).display:
+                text.append("  ·  1–9  Switch views  ·  Shift+N  New view")
+        self.query_one("#shell-help-keys", Label).update(text)
+
+    def action_shell_context_help(self) -> None:
+        drawer = self.query_one("#shell-help")
+        drawer.display = not drawer.display
+        self.refresh_context_help()
 
     def refresh_bug_report_chrome(self) -> None:
         """Sync the footer bug hint / open class with panel state."""
@@ -256,7 +325,7 @@ class BaseScreen(Screen):
                 hint.update("Enter save · Esc cancel")
                 footer.add_class("-bug-open")
             else:
-                hint.update("[Report issue]  !")
+                hint.update("! Issue")
                 footer.remove_class("-bug-open")
         except Exception:  # noqa: BLE001
             pass
@@ -334,10 +403,14 @@ class BaseScreen(Screen):
         self.refresh_assistant_chrome()
 
     def action_shell_escape(self) -> None:
-        """Esc: assistant → bug form → header rename / jump → host back."""
+        """Close transient panels and jump modes before navigating back."""
         if self.cancel_assistant():
             return
         if self.cancel_bug_report():
+            return
+        help_drawer = self.query_one("#shell-help")
+        if help_drawer.display:
+            help_drawer.display = False
             return
         try:
             header = self.query_one("#shell-header", ProjectHeader)
@@ -358,9 +431,15 @@ class BaseScreen(Screen):
             sidebar = None
         if sidebar is not None and sidebar.cancel_jump():
             return
+        if self.cancel_body_overlay():
+            return
         fn = getattr(self.app, "action_back", None)
         if callable(fn):
             fn()
+
+    def cancel_body_overlay(self) -> bool:
+        """Let action screens handle Esc when something in the body is open."""
+        return False
 
     def on_bug_report_panel_submitted(
         self, event: BugReportPanel.Submitted
@@ -434,7 +513,8 @@ class BaseScreen(Screen):
             pane = None
         if pane is None:
             return
-        pane.start_jump()
+        if not pane.start_jump():
+            return
         n = len(pane._jump_targets)
         bits = []
         if n:
@@ -501,6 +581,7 @@ class BaseScreen(Screen):
                 "shell_remove",
                 "shell_home",
                 "shell_search",
+                "shell_context_help",
                 "shell_new_tab",
                 "shell_tab_jump",
             }:
@@ -509,6 +590,13 @@ class BaseScreen(Screen):
             if action == "confirm" and getattr(self.focused, "id", None) == "asst-input":
                 return False
         return True
+
+    def on_click(self, event) -> None:  # noqa: ANN001
+        if getattr(event.widget, "id", None) == "bug-report-hint":
+            report = getattr(self.app, "action_bug_report", None)
+            if callable(report):
+                report()
+                event.stop()
 
     def action_shell_remove(self) -> None:
         """Shift+X — in tab menu: close tab; else remove query/resource."""
@@ -655,12 +743,6 @@ class BaseScreen(Screen):
         if callable(fn):
             fn(event.query_id)
 
-    def on_research_sidebar_overview_selected(
-        self, event: ResearchSidebar.OverviewSelected
-    ) -> None:
-        event.stop()
-        self.action_shell_home()
-
     def on_research_sidebar_query_menu(
         self, event: ResearchSidebar.QueryMenu
     ) -> None:
@@ -673,7 +755,7 @@ class BaseScreen(Screen):
         self, event: ResearchSidebar.NewQuery
     ) -> None:
         event.stop()
-        fn = getattr(self.app, "action_new_draft_query", None)
+        fn = getattr(self.app, "action_new_query", None)
         if callable(fn):
             fn()
 

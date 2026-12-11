@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
+from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
 from .analytical import AnalyticalConfig, ObservationCite
@@ -13,6 +13,7 @@ from .model import (
     Investigation,
     InvestigationError,
     Query,
+    QueryRemark,
     ROOT_ACTION_ID,
     Workspace,
     _load_queries,
@@ -137,6 +138,8 @@ class Note:
     to: Optional[str] = None
     citations: list[ObservationCite] = field(default_factory=list)
     source: Optional[str] = None  # e.g. "remark" when migrated
+    view: Optional[AnalyticalConfig] = None
+    _inline_config_id: Optional[str] = field(default=None, repr=False, compare=False)
 
     def observation_cites(self) -> list[ObservationCite]:
         """Legacy single cite fields plus explicit ``citations``."""
@@ -156,10 +159,17 @@ class Note:
         data: dict[str, Any] = {"id": self.id}
         if self.title:
             data["title"] = self.title
-        data["text"] = self.text
+        if self.text:
+            data["text"] = self.text
         if self.query_id is not None:
             data["query_id"] = self.query_id
-        if self.analytical_config_id:
+        if self.view is not None:
+            data["view"] = self.view.to_dict()
+        elif (
+            self.analytical_config_id
+            and self.analytical_config_id != self._inline_config_id
+        ):
+            # Keep even a dangling legacy reference available for recovery.
             data["analytical_config_id"] = self.analytical_config_id
         if self.series:
             data["series"] = list(self.series)
@@ -218,9 +228,7 @@ class Note:
         end = data.get("to")
         for field_name, value in (("from", start), ("to", end)):
             if value is not None and not isinstance(value, str):
-                raise InvestigationError(
-                    f"{label} '{field_name}' must be a string."
-                )
+                raise InvestigationError(f"{label} '{field_name}' must be a string.")
         raw_cites = data.get("citations") or []
         if not isinstance(raw_cites, list):
             raise InvestigationError(f"{label} citations must be a list.")
@@ -233,21 +241,23 @@ class Note:
             raise InvestigationError(f"{label} source must be a string.")
         ac_id = data.get("analytical_config_id")
         if ac_id is not None and not isinstance(ac_id, str):
-            raise InvestigationError(
-                f"{label} analytical_config_id must be a string."
-            )
+            raise InvestigationError(f"{label} analytical_config_id must be a string.")
         ac_id = _normalize_text(ac_id) if isinstance(ac_id, str) else None
+        raw_view = data.get("view")
+        view = AnalyticalConfig.from_dict(raw_view) if raw_view is not None else None
         return cls(
             id=note_id,
             text=text,
             title=title,
             query_id=query_id,
-            analytical_config_id=ac_id,
+            analytical_config_id=view.id if view is not None else ac_id,
             series=series,
             from_=start,
             to=end,
             citations=citations,
             source=source,
+            view=view,
+            _inline_config_id=view.id if view is not None else None,
         )
 
 
@@ -260,19 +270,21 @@ class Session:
     schema_version: int = SESSION_SCHEMA_VERSION
     description: Optional[str] = None
     annotations: Optional[str] = None
-    workspace: Workspace = field(default_factory=Workspace)
+    workspace: Workspace = field(default_factory=Workspace)  # legacy archive
     queries: dict[int, Query] = field(default_factory=dict)
     notes: dict[str, Note] = field(default_factory=dict)
-    analytical_configs: dict[str, AnalyticalConfig] = field(
-        default_factory=dict
-    )
-    investigation: InvestigationDocument = field(
-        default_factory=InvestigationDocument
-    )
+    analytical_configs: dict[str, AnalyticalConfig] = field(default_factory=dict)
+    investigation: InvestigationDocument = field(default_factory=InvestigationDocument)
     actions: dict[int, Action] = field(default_factory=dict)
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
     migrated_from: Optional[dict[str, str]] = None
+    query_sequence: int = 0
+    note_sequence: int = 0
+    _projected_config_ids: set[str] = field(
+        default_factory=set, repr=False, compare=False
+    )
+    _legacy_workspaces: list[Workspace] = field(default_factory=list, repr=False)
 
     def touch(self, *, created: bool = False) -> None:
         now = utc_now_iso()
@@ -289,11 +301,13 @@ class Session:
                 f"Unsupported session schema_version "
                 f"{self.schema_version}; expected {SESSION_SCHEMA_VERSION}."
             )
-        if ROOT_ACTION_ID not in self.actions:
-            raise InvestigationError(
-                f"Session {self.id!r} must include root action {ROOT_ACTION_ID}."
-            )
-        # Reuse Investigation tree rules via adapter.
+        for label in ("query_sequence", "note_sequence"):
+            sequence = getattr(self, label)
+            if type(sequence) is not int or sequence < 0:
+                raise InvestigationError(
+                    f"Session {label} must be a non-negative integer."
+                )
+        # Validate legacy trees when present; modern Sessions need no actions.
         self.to_investigation().validate()
         for nid, note in self.notes.items():
             if note.id != nid:
@@ -301,6 +315,8 @@ class Session:
                     f"Note id mismatch: keyed as {nid}, object id {note.id}."
                 )
             validate_note_id(nid)
+            if note.view is not None:
+                note.view.validate()
         for cid, cfg in self.analytical_configs.items():
             if cfg.id != cid:
                 raise InvestigationError(
@@ -310,14 +326,16 @@ class Session:
             cfg.validate()
 
     def next_note_id(self) -> str:
-        n = 1
+        n = self.note_sequence + 1
         while f"n-{n}" in self.notes:
             n += 1
         return f"n-{n}"
 
     def next_analytical_config_id(self) -> str:
         n = 1
-        while f"ac-{n}" in self.analytical_configs:
+        ids = set(self.analytical_configs)
+        ids.update(note.view.id for note in self.notes.values() if note.view)
+        while f"ac-{n}" in ids:
             n += 1
         return f"ac-{n}"
 
@@ -389,8 +407,105 @@ class Session:
             annotations=self.annotations,
             workspace=self.workspace,
             queries=dict(self.queries),
-            actions=dict(self.actions),
+            actions=dict(self.actions)
+            or {ROOT_ACTION_ID: Action(id=ROOT_ACTION_ID, type="home", parent_id=None)},
         )
+
+    def to_publication_investigation(self) -> Investigation:
+        """Project the explicitly authored document onto the legacy publish model.
+
+        The Session id remains available to local publication history callers.
+        No Session description, analysis comments, workspace, or action tree
+        is copied; legacy publishing adapters already omit the local id.
+        """
+        report = Investigation.new(
+            self.id, title=self.investigation.title.strip() or "Investigation"
+        )
+        overview: list[str] = []
+
+        def include_query(qid: int) -> Query:
+            if qid not in self.queries:
+                raise InvestigationError(
+                    f"Investigation references missing query {qid}."
+                )
+            if qid not in report.queries:
+                query = deepcopy(self.queries[qid])
+                query.in_report = True
+                query.annotations = None
+                query.notes_on.clear()
+                query.remarks.clear()
+                report.queries[qid] = query
+            return report.queries[qid]
+
+        for block in self.investigation.blocks:
+            if block.type == "markdown":
+                if block.content and block.content.strip():
+                    overview.append(block.content.strip())
+                continue
+            if block.type == "query":
+                try:
+                    qid = int(block.ref or "")
+                except ValueError as exc:
+                    raise InvestigationError(
+                        "Investigation query block needs a query ID."
+                    ) from exc
+                include_query(qid)
+                continue
+            if block.type == "note":
+                note = self.notes.get(block.ref or "")
+            elif block.type in ("analytical_config", "view"):
+                note = next(
+                    (
+                        n
+                        for n in self.notes.values()
+                        if n.view and n.view.id == block.ref
+                    ),
+                    None,
+                )
+            else:
+                raise InvestigationError(
+                    f"Cannot publish unsupported Investigation block {block.type!r}."
+                )
+            if note is None:
+                raise InvestigationError(
+                    f"Investigation references missing Note {block.ref!r}."
+                )
+
+            view = self.note_view(note)
+            query = include_query(note.query_id) if note.query_id is not None else None
+            if view is not None:
+                view_query = include_query(view.query_id)
+                query = query if query is not None else view_query
+            text = (note.text or "").strip()
+            body = [f"### {note.title}"] if note.title else []
+            if text:
+                body.append(text)
+            for cite in note.observation_cites():
+                selectors = list(cite.series) + [
+                    selector for selector in (cite.metric, cite.entity) if selector
+                ]
+                if cite.from_ or cite.to:
+                    selectors.append(f"{cite.from_ or '…'} to {cite.to or '…'}")
+                if selectors:
+                    body.append(f"Evidence: {', '.join(selectors)}")
+                wire_cite = cite.series or (
+                    (cite.from_ or cite.to) and not (cite.metric or cite.entity)
+                )
+                if query is not None and wire_cite:
+                    query.remarks.append(
+                        QueryRemark(
+                            text=text or note.title or "Evidence",
+                            name=note.title,
+                            series=list(cite.series),
+                            from_=cite.from_,
+                            to=cite.to,
+                        )
+                    )
+            if body:
+                overview.append("\n\n".join(body))
+
+        report.annotations = "\n\n".join(overview) or None
+        return report
 
     @classmethod
     def from_investigation(
@@ -403,27 +518,6 @@ class Session:
     ) -> Session:
         """Build a Session from a legacy Investigation (migration / create)."""
         sid = validate_session_id(session_id or inv.id)
-        notes: dict[str, Note] = {}
-        if copy_remarks_to_notes:
-            for qid, query in sorted(inv.queries.items()):
-                for idx, remark in enumerate(query.remarks, start=1):
-                    note_id = f"q{qid}-r{idx}"
-                    # Collision-safe if somehow duplicated.
-                    base = note_id
-                    n = 2
-                    while note_id in notes:
-                        note_id = f"{base}-{n}"
-                        n += 1
-                    notes[note_id] = Note(
-                        id=note_id,
-                        title=remark.name,
-                        text=remark.text,
-                        query_id=qid,
-                        series=list(remark.series),
-                        from_=remark.from_,
-                        to=remark.to,
-                        source="remark",
-                    )
         session = cls(
             id=sid,
             title=inv.title or sid,
@@ -431,11 +525,12 @@ class Session:
             annotations=inv.annotations,
             workspace=inv.workspace,
             queries=dict(inv.queries),
-            notes=notes,
             investigation=InvestigationDocument(title=inv.title or ""),
             actions=dict(inv.actions),
             migrated_from=dict(migrated_from) if migrated_from else None,
         )
+        if copy_remarks_to_notes:
+            session.sync_notes_from_remarks()
         session.touch(created=True)
         return session
 
@@ -449,42 +544,72 @@ class Session:
         self.description = inv.notes
         self.annotations = inv.annotations
         self.workspace = inv.workspace
+        previous_remark_counts = {
+            qid: len(query.remarks) for qid, query in self.queries.items()
+        }
         self.queries = dict(inv.queries)
         self.actions = dict(inv.actions)
-        self.sync_notes_from_remarks()
-        self.touch()
+        self.sync_notes_from_remarks(previous_remark_counts=previous_remark_counts)
 
-    def sync_notes_from_remarks(self) -> None:
-        """Ensure each query remark has a corresponding Note (idempotent)."""
+    def sync_notes_from_remarks(
+        self, *, previous_remark_counts: Optional[dict[int, int]] = None
+    ) -> None:
+        """Import legacy remarks without rewriting independently edited Notes."""
         for qid, query in sorted(self.queries.items()):
             for idx, remark in enumerate(query.remarks, start=1):
-                note_id = f"q{qid}-r{idx}"
-                if note_id in self.notes:
-                    # Refresh text/title from remark when already migrated.
-                    existing = self.notes[note_id]
-                    if existing.source == "remark":
-                        existing.title = remark.name
-                        existing.text = remark.text
-                        existing.series = list(remark.series)
-                        existing.from_ = remark.from_
-                        existing.to = remark.to
-                        existing.query_id = qid
+                if idx <= (previous_remark_counts or {}).get(qid, 0):
                     continue
-                base = note_id
-                n = 2
+                base = f"q{qid}-r{idx}"
+                note_id, n = base, 2
                 while note_id in self.notes:
+                    existing = self.notes[note_id]
+                    if existing.source == "remark" and existing.query_id in (None, qid):
+                        break
                     note_id = f"{base}-{n}"
                     n += 1
-                self.notes[note_id] = Note(
-                    id=note_id,
-                    title=remark.name,
-                    text=remark.text,
-                    query_id=qid,
-                    series=list(remark.series),
-                    from_=remark.from_,
-                    to=remark.to,
-                    source="remark",
-                )
+                if note_id not in self.notes:
+                    self.notes[note_id] = Note(
+                        id=note_id,
+                        title=remark.name,
+                        text=remark.text,
+                        query_id=qid,
+                        series=list(remark.series),
+                        from_=remark.from_,
+                        to=remark.to,
+                        source="remark",
+                    )
+
+    def note_view(self, note: Note) -> Optional[AnalyticalConfig]:
+        """Return the Note's own view, or resolve an old pin for an adapter."""
+        if note.view is not None:
+            return note.view
+        pin = note.analytical_config_id
+        if pin is None or pin == note._inline_config_id:
+            return None
+        return self.analytical_configs.get(pin)
+
+    def _notes_for_export(self) -> dict[str, Note]:
+        """Project old configs/pins into inline views, without mutating callers."""
+        notes: dict[str, Note] = {}
+        used_configs: set[str] = set()
+        for nid, note in self.notes.items():
+            view = self.note_view(note)
+            if view is not None:
+                used_configs.add(view.id)
+            if note.view is None and view is not None:
+                note = deepcopy(note)
+                note.view = deepcopy(view)
+            notes[nid] = note
+        for cid, config in sorted(self.analytical_configs.items()):
+            if cid in used_configs or cid in self._projected_config_ids:
+                continue
+            base = re.sub(r"[^a-z0-9]+", "-", cid.lower()).strip("-") or "imported-view"
+            note_id, n = base, 2
+            while note_id in notes:
+                note_id = f"{base}-{n}"
+                n += 1
+            notes[note_id] = Note(id=note_id, title=config.name, view=deepcopy(config))
+        return notes
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -505,22 +630,31 @@ class Session:
             meta["updated_at"] = self.updated_at
         if self.migrated_from:
             meta["migrated_from"] = dict(self.migrated_from)
+        if self.query_sequence:
+            meta["query_sequence"] = self.query_sequence
+        if self.note_sequence:
+            meta["note_sequence"] = self.note_sequence
 
-        data["workspace"] = self.workspace.to_dict()
+        # The workspace archive is exclusively for the legacy Investigation
+        # adapter; it isn't a population source for Session queries or views.
+        legacy: dict[str, Any] = {}
+        if self.workspace != Workspace():
+            legacy["workspace"] = self.workspace.to_dict()
+        if self._legacy_workspaces:
+            legacy["workspaces"] = [
+                workspace.to_dict() for workspace in self._legacy_workspaces
+            ]
+        if any(query.remarks for query in self.queries.values()):
+            legacy["remarks_imported"] = True
+        if legacy:
+            data["legacy"] = legacy
         data["queries"] = [
-            self.queries[k].to_dict() for k in sorted(self.queries)
+            deepcopy(self.queries[k]).to_dict() for k in sorted(self.queries)
         ]
-        data["notes"] = [
-            self.notes[k].to_dict() for k in sorted(self.notes)
-        ]
-        data["analytical_configs"] = [
-            self.analytical_configs[k].to_dict()
-            for k in sorted(self.analytical_configs)
-        ]
+        notes = self._notes_for_export()
+        data["notes"] = [notes[k].to_dict() for k in sorted(notes)]
         data["investigation"] = self.investigation.to_dict()
-        data["actions"] = [
-            self.actions[k].to_dict() for k in sorted(self.actions)
-        ]
+        data["actions"] = [self.actions[k].to_dict() for k in sorted(self.actions)]
         return data
 
     @classmethod
@@ -542,9 +676,7 @@ class Session:
 
         meta = data.get("session")
         if not isinstance(meta, Mapping):
-            raise InvestigationError(
-                "Session file requires a 'session' mapping."
-            )
+            raise InvestigationError("Session file requires a 'session' mapping.")
         session_id = meta.get("id")
         if not session_id or not isinstance(session_id, str):
             raise InvestigationError("Session requires a string session.id.")
@@ -574,14 +706,19 @@ class Session:
         migrated_from = meta.get("migrated_from")
         if migrated_from is not None:
             if not isinstance(migrated_from, Mapping):
-                raise InvestigationError(
-                    "Session migrated_from must be a mapping."
-                )
-            migrated_from = {
-                str(k): str(v) for k, v in migrated_from.items()
-            }
+                raise InvestigationError("Session migrated_from must be a mapping.")
+            migrated_from = {str(k): str(v) for k, v in migrated_from.items()}
 
-        workspace = _load_workspace(data, session_id)
+        legacy = data.get("legacy") or {}
+        if not isinstance(legacy, Mapping):
+            raise InvestigationError("Session legacy archive must be a mapping.")
+        workspace = _load_workspace(
+            legacy if "workspace" in legacy or "workspaces" in legacy else data,
+            session_id,
+        )
+        raw_workspaces = legacy.get("workspaces", data.get("workspaces")) or []
+        if not isinstance(raw_workspaces, list):
+            raise InvestigationError("Session legacy workspaces must be a list.")
         queries = _load_queries(data, session_id)
 
         raw_notes = data.get("notes", [])
@@ -600,27 +737,21 @@ class Session:
         if raw_configs is None:
             raw_configs = []
         if not isinstance(raw_configs, list):
-            raise InvestigationError(
-                "Session analytical_configs must be a list."
-            )
+            raise InvestigationError("Session analytical_configs must be a list.")
         analytical_configs: dict[str, AnalyticalConfig] = {}
-        for n, item in enumerate(raw_configs, start=1):
+        for item in raw_configs:
             cfg = AnalyticalConfig.from_dict(item)
             if cfg.id in analytical_configs:
-                raise InvestigationError(
-                    f"Duplicate analytical config id {cfg.id!r}."
-                )
+                raise InvestigationError(f"Duplicate analytical config id {cfg.id!r}.")
             analytical_configs[cfg.id] = cfg
 
-        investigation = InvestigationDocument.from_dict(
-            data.get("investigation")
-        )
+        investigation = InvestigationDocument.from_dict(data.get("investigation"))
 
         raw_actions = data.get("actions")
-        if not isinstance(raw_actions, list) or not raw_actions:
-            raise InvestigationError(
-                f"Session {session_id!r} must list at least one action."
-            )
+        if raw_actions is None:
+            raw_actions = []
+        if not isinstance(raw_actions, list):
+            raise InvestigationError("Session actions must be a list.")
         actions: dict[int, Action] = {}
         for item in raw_actions:
             action = Action.from_dict(item)
@@ -643,7 +774,20 @@ class Session:
             created_at=created_at,
             updated_at=updated_at,
             migrated_from=migrated_from,
+            query_sequence=meta.get("query_sequence", 0),
+            note_sequence=meta.get("note_sequence", 0),
+            _legacy_workspaces=[Workspace.from_dict(item) for item in raw_workspaces],
         )
+        if not legacy.get("remarks_imported"):
+            session.sync_notes_from_remarks()
+        session.notes = session._notes_for_export()
+        session.analytical_configs = {}
+        for note in session.notes.values():
+            if note.view is not None:
+                note.analytical_config_id = note.view.id
+                note._inline_config_id = note.view.id
+                session.analytical_configs.setdefault(note.view.id, note.view)
+        session._projected_config_ids = set(session.analytical_configs)
         session.validate()
         return session
 
@@ -656,14 +800,11 @@ class Session:
         description: Optional[str] = None,
         annotations: Optional[str] = None,
     ) -> Session:
-        inv = Investigation.new(
-            session_id,
+        session = cls(
+            id=validate_session_id(session_id),
             title=title if title is not None else session_id,
-            notes=description,
-            annotations=annotations,
+            description=_normalize_text(description),
+            annotations=_normalize_text(annotations),
         )
-        session = cls.from_investigation(
-            inv, session_id=session_id, copy_remarks_to_notes=False
-        )
-        session.investigation = InvestigationDocument(title="")
+        session.touch(created=True)
         return session

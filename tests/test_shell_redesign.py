@@ -50,10 +50,7 @@ def test_draft_then_save_ladder(tmp_path: Path):
     assert again.queries[1].in_report is True
 
 
-def test_sidebar_refresh_splits_drafts_and_saved():
-    sidebar = ResearchSidebar()
-    # Compose requires an app; exercise data helper via mounting is heavy —
-    # validate TabBar / Header text helpers instead.
+def test_shell_widgets_show_and_number_available_tabs():
     header = ProjectHeader()
     header.set_project("Homebuilders")
     assert header._title == "Homebuilders"
@@ -79,22 +76,18 @@ def test_sidebar_refresh_splits_drafts_and_saved():
     assert single.has_class("-empty") or len(single._order) == 1
 
     pane = PaneBar()
-    pane._paint()
-    painted = str(pane.render())
-    assert "Home" not in painted
-    assert "Search" not in painted
-    assert "Commands" in painted
-    assert "+" in painted
+    pane.set_tabs([], labels={}, active=None)
+    assert pane.display is False
+    assert pane.start_jump() is False
 
     pane.set_tabs(
         ["only"],
         labels={"only": "Only"},
         active="only",
     )
-    painted = str(pane.render())
-    assert "Only" in painted
-    assert "×" not in painted  # sole tab cannot close
-    assert "+" in painted
+    assert pane.display is True
+    assert pane.start_jump() is True
+    assert pane._jump_targets == ["only"]
 
     pane.set_tabs(
         ["fundamentals", "peers"],
@@ -102,12 +95,8 @@ def test_sidebar_refresh_splits_drafts_and_saved():
         active="peers",
         marks={"peers": "●"},
     )
-    painted = str(pane.render())
-    assert "Fundamentals" in painted
-    assert "Peers" in painted
-    assert "×" in painted
-    assert pane.start_jump() is True
-    assert pane._jumping is True
+    assert pane._jump_targets == ["fundamentals", "peers"]
+    assert pane.cancel_jump() is True
 
 
 def test_hidden_header_input_does_not_block_jump_bindings():
@@ -175,7 +164,7 @@ def test_research_sidebar_compose_has_no_workspace_or_current_query():
     sidebar = ResearchSidebar()
     assert hasattr(sidebar, "toggle_query_expand")
     assert hasattr(sidebar, "_expanded_query_ids")
-    assert callable(sidebar.refresh_workspace)
+    assert not hasattr(sidebar, "refresh_workspace")
     # Workspace / CURRENT QUERY blocks removed from compose source.
     src = inspect.getsource(ResearchSidebar.compose)
     assert "sidebar-query-list" in src
@@ -187,15 +176,6 @@ def test_research_sidebar_compose_has_no_workspace_or_current_query():
     assert "expanded" in inspect.signature(
         shell_widgets._SidebarQueryRow.__init__
     ).parameters
-
-
-def test_research_new_tab_modal_has_no_query_workbench():
-    from jstdata.investigation import research_new_tab as mod
-
-    assert set(mod.ResearchKind.__args__) == {"table", "note"}
-    keys = {b.key for b in mod.ResearchNewTabModal.BINDINGS}
-    assert "q" not in keys
-    assert "2" in keys  # note, not query workbench
 
 
 def test_query_pick_drawer_lists_new_and_existing():

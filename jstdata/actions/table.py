@@ -1,30 +1,31 @@
-"""Table View — latest-value comparison over Input Context.
-
-Idle until an explicit load (``r``). Tab toggles row vs column focus; Enter
-drills into the focused entity (row mode) or metric (column mode).
-"""
+"""Reactive Research tables, plus the legacy workspace table action."""
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import date
+from math import isfinite
 from typing import Literal, Optional
 
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
-from textual.widgets import Label, ListItem, ListView, Static
+from textual.containers import Horizontal, VerticalScroll
+from textual.widgets import (
+    Button,
+    DataTable,
+    Input,
+    Select,
+    Static,
+)
+from textual.worker import get_current_worker
 
 from ..client import JSTDataClient
 from ..investigation.analytical import (
     AnalyticalConfig,
     AnalyticalKind,
-    Population,
-    build_period_matrix,
-    check_series_compatibility,
-    explain_block,
-    resolve_population,
+    evaluate_table,
 )
 from ..investigation.model import (
     Query,
@@ -32,7 +33,6 @@ from ..investigation.model import (
     Workspace,
     focus_replace_context,
 )
-from ..models import PreviewRow, TimeSeries
 from .base import (
     ActionArgument,
     ActionBinding,
@@ -40,20 +40,19 @@ from .base import (
     label_for,
     register,
 )
-from ..investigation.ui_primitives import ActionButton
-from .chart import (
-    format_compact,
-    last_observation_release_id,
-    last_observation_value,
-    pick_entity,
-)
+from .chart import format_compact
 from .drill import DrillDownModal, DrillOption
 from .screen import BaseScreen
 
-NAME_WIDTH = 20
 COL_WIDTH = 8  # short headers; full metric name lives in the focus strip
 
 FocusMode = Literal["row", "column"]
+_LAYOUTS = [
+    ("Cross-section", "cross_section"),
+    ("Time series", "time_series"),
+    ("Multi-metric", "multi_metric"),
+]
+_NO_SELECTION = getattr(Select, "NULL", Select.BLANK)
 
 
 @dataclass
@@ -65,42 +64,8 @@ class TableRow:
     release_by_metric: dict[str, str] = field(default_factory=dict)
 
 
-class EntityTableRow(ListItem):
-    """One entity row as discrete cells so a column can be painted."""
-
-    def __init__(
-        self,
-        row: TableRow,
-        metric_ids: list[str],
-        *,
-        name_width: int,
-        col_width: int,
-        focus_mode: FocusMode,
-        col_index: int,
-    ) -> None:
-        super().__init__()
-        self.row = row
-        self.metric_ids = metric_ids
-        self.name_width = name_width
-        self.col_width = col_width
-        self.focus_mode = focus_mode
-        self.col_index = col_index
-
-    def compose(self) -> ComposeResult:
-        name = (self.row.entity_label or self.row.entity_id)[: self.name_width]
-        with Horizontal(classes="table-row"):
-            yield Label(f"{name:<{self.name_width}}", classes="cell cell-entity")
-            for i, mid in enumerate(self.metric_ids):
-                val = self.row.values.get(mid)
-                raw = format_compact(val) if val is not None else "—"
-                classes = "cell cell-metric"
-                if self.focus_mode == "column" and i == self.col_index:
-                    classes += " col-focus"
-                yield Label(raw.rjust(self.col_width), classes=classes)
-
-
 class TableScreen(BaseScreen):
-    """Latest comparison table. No query until the user loads."""
+    """Query comparison that keeps view edits separate from the named query."""
 
     BINDINGS = [
         Binding("r", "load", "Load", key_display="r"),
@@ -126,36 +91,29 @@ class TableScreen(BaseScreen):
     ]
 
     DEFAULT_CSS = """
-    #table-body {
-        height: 1fr;
+    #research-controls, #research-values {
+        height: 3;
+        background: $boost;
     }
-    .pane-container {
-        border: solid #222;
-        background: #0f0f0f;
-        height: 1fr;
+    #research-controls Select, #research-values Select {
+        min-width: 10;
+        width: 1fr;
     }
-    .pane-header {
-        background: #1a1a1a;
-        color: #4ade80;
+    #research-controls Input { width: 14; }
+    #research-values Input { width: 8; }
+    #research-controls Button, #research-values Button {
+        min-width: 0;
+        width: auto;
         padding: 0 1;
-        text-style: bold;
-        height: 1;
     }
-    #kind-tabs {
-        height: 1;
+    #research-chart, #research-grid { height: 1fr; }
+    #research-chart { display: none; }
+    #research-chart-text { padding: 0 1; }
+    #research-result {
+        height: auto;
+        max-height: 4;
         padding: 0 1;
-        background: #111;
-        border-bottom: solid #333;
-    }
-    #table-meta {
-        color: #888;
-        padding: 0 1;
-        height: 1;
-    }
-    #table-status {
-        color: #888;
-        padding: 0 1;
-        height: 1;
+        color: $text-muted;
     }
     #focus-strip {
         color: #e0e0e0;
@@ -163,69 +121,6 @@ class TableScreen(BaseScreen):
         height: 1;
         background: #111;
         border-left: tall #4ade80;
-    }
-    #col-header-row {
-        height: 1;
-        background: #1a1a1a;
-        border-bottom: solid #333;
-        padding: 0 0;
-        width: 100%;
-    }
-    .table-row {
-        height: 1;
-        width: 100%;
-        layout: horizontal;
-    }
-    .cell {
-        height: 1;
-        padding: 0 1;
-        color: #e0e0e0;
-    }
-    .cell-entity {
-        width: 22;
-        color: #c0c0c0;
-    }
-    .cell-metric {
-        width: 10;
-        text-align: right;
-        color: #a3a3a3;
-    }
-    .cell-head {
-        color: #888;
-        text-style: bold;
-    }
-    .col-focus {
-        background: #4ade80;
-        color: #0a0a0a;
-        text-style: bold;
-    }
-    .cell-head.col-focus {
-        background: #4ade80;
-        color: #0a0a0a;
-        text-style: bold;
-    }
-    #table-list {
-        height: 1fr;
-        background: #0f0f0f;
-    }
-    ListView > ListItem,
-    ListView > ListItem:hover {
-        background: transparent;
-        color: #e0e0e0;
-        padding: 0;
-    }
-    /* Row mode: whole-row highlight. Column mode: mute it so the green column wins. */
-    ListView > ListItem.--highlight {
-        background: #1a3a2a;
-    }
-    TableScreen.-focus-column ListView > ListItem.--highlight {
-        background: #121212;
-    }
-    TableScreen.-focus-column ListView > ListItem.--highlight .cell-entity {
-        color: #888;
-    }
-    TableScreen.-focus-column #focus-strip {
-        background: #163324;
     }
     """
 
@@ -239,6 +134,7 @@ class TableScreen(BaseScreen):
         config_id: Optional[str] = None,
         kind: Optional[str] = None,
         query_id: Optional[int] = None,
+        config: Optional[AnalyticalConfig] = None,
         **kwargs,
     ) -> None:
         super().__init__()
@@ -246,30 +142,41 @@ class TableScreen(BaseScreen):
         self.workspace = workspace
         self._input_context = input_context
         self.sort_by = sort_by if sort_by in (None, "id", "value") else None
-        self.config_id = config_id
+        self._view_config = replace(config) if config is not None else None
+        self.config_id = config.id if config is not None else config_id
         self.kind: AnalyticalKind = (
-            kind
-            if kind in {"cross_section", "time_series", "multi_metric"}
-            else "cross_section"
+            config.kind
+            if config is not None
+            else (
+                kind
+                if kind in {"cross_section", "time_series", "multi_metric"}
+                else "cross_section"
+            )
         )  # type: ignore[assignment]
-        self.query_id = int(query_id) if query_id is not None else None
+        self.query_id = (
+            config.query_id
+            if config is not None
+            else (int(query_id) if query_id is not None else None)
+        )
+        self._research = config is not None or query_id is not None or bool(config_id)
+        self._result: dict = {}
+        self._loading = False
+        self._generation = 0
+        self._bounds_error = ""
+        self._value_options: list[tuple[str, str]] = []
         self._rows: list[TableRow] = []
         self._metric_ids: list[str] = []  # column ids (metrics or entities)
         self._row_axis: str = "entity"  # entity | period
         self._col_axis: str = "metric"  # metric | entity
         self._loaded = False
-        self._blocked: bool = False
-        self._block_message: str = ""
         self._parent_overrides: Optional[ResearchContext] = None
         self._focus_mode: FocusMode = "row"
         self._col_index: int = 0
-        # (metric_id, entity_id) → PreviewRow from cheap /preview (cached).
-        self._preview: dict[tuple[str, str], PreviewRow] = {}
-        self._preview_loaded = False
-        self._preview_error: Optional[str] = None
 
     def _analytical_config(self) -> Optional[AnalyticalConfig]:
         """Resolve Session AnalyticalConfig when the host exposes one."""
+        if self._view_config is not None:
+            return self._view_config
         fn = getattr(self.app, "analytical_config_for_table", None)
         if callable(fn):
             try:
@@ -283,8 +190,7 @@ class TableScreen(BaseScreen):
         return None
 
     def _bound_query(self) -> Optional[Query]:
-        cfg = self._analytical_config()
-        qid = self.query_id or (cfg.query_id if cfg else None)
+        qid = self.query_id
         fn = getattr(self.app, "analytical_query_for_table", None)
         if callable(fn) and qid is not None:
             try:
@@ -295,21 +201,8 @@ class TableScreen(BaseScreen):
                 return q
         return None
 
-    def _population(self) -> Optional[Population]:
-        cfg = self._analytical_config()
-        query = self._bound_query()
-        if cfg is not None and query is not None:
-            try:
-                return resolve_population(cfg, query)
-            except Exception:
-                return None
-        return None
-
     def _resolved_input_context(self) -> ResearchContext:
-        # Prefer named-query population; fall back to Input Context / workspace.
-        pop = self._population()
-        if pop is not None and not pop.is_empty():
-            return pop.to_research_context()
+        """Only legacy actions use the host's Input Context."""
         if self._input_context is not None:
             return self._input_context
         app_ctx = getattr(self.app, "input_context", None)
@@ -317,71 +210,516 @@ class TableScreen(BaseScreen):
             return app_ctx
         return ResearchContext.from_workspace(self.workspace)
 
+    def _legacy_view(self) -> tuple[AnalyticalConfig, Query]:
+        ctx = self._resolved_input_context()
+        query = Query(
+            id=0,
+            name="Workspace",
+            metric=ctx.metric,
+            entity=ctx.entity,
+            series=ctx.series,
+            taxonomy=ctx.taxonomy,
+        )
+        return (
+            AnalyticalConfig.from_query(
+                "workspace", query, kind=self.kind, sort_by=self.sort_by
+            ),
+            query,
+        )
+
     def _labels(self) -> dict[str, str]:
         try:
             return getattr(self.app, "labels", {}) or {}
         except Exception:
             return {}
 
-    def _header_title(self) -> str:
-        titles = {
-            "cross_section": "TABLE // CROSS-SECTION (LATEST)",
-            "time_series": "TABLE // TIME SERIES",
-            "multi_metric": "TABLE // MULTI-METRIC",
-        }
-        return titles.get(self.kind, "TABLE")
+    def _compose_research_controls(self) -> ComposeResult:
+        with Horizontal(id="research-controls"):
+            yield Select(
+                _LAYOUTS, allow_blank=False, value=self.kind, id="research-layout"
+            )
+            yield Select([], prompt="Metric / entity", id="research-focal")
+            yield Select(
+                [("Latest", "latest"), ("Latest common", "latest_common")],
+                allow_blank=False,
+                value=self._view_config.observation if self._view_config else "latest",
+                id="research-observation",
+            )
+            yield Input(placeholder="YYYY-MM-DD", id="research-period")
+            yield Button("Reload", id="research-load")
+        with Horizontal(id="research-values"):
+            yield Select([], prompt="Metric", id="research-value-column")
+            yield Button("Sort", id="research-sort")
+            yield Input(placeholder="Min", type="number", id="research-min")
+            yield Input(placeholder="Max", type="number", id="research-max")
+            yield Button("Transpose", id="research-transpose")
+            yield Button("Chart", id="research-toggle-chart")
+            yield Button(
+                "Save note", id="research-save-note", variant="success", disabled=True
+            )
+
+    def _mount_research(self) -> None:
+        cfg = self._analytical_config()
+        query = self._bound_query()
+        if cfg is not None:
+            self._view_config = replace(cfg)
+        elif query is not None:
+            cfg = AnalyticalConfig.from_query(
+                f"query:{query.id}", query, kind=self.kind, sort_by=self.sort_by
+            )
+            self._view_config = replace(
+                cfg,
+                metric=cfg.metric if cfg.kind == "time_series" else [],
+                entity=cfg.entity if cfg.kind == "multi_metric" else [],
+                series=[],
+                frequency=None,
+            )
+        self._sync_research_controls(query)
+        # Initial loads are immediate. Only edits to typed controls debounce.
+        self._request_load()
+        grid = self.query_one("#research-grid", DataTable)
+        if grid.display:
+            grid.focus()
+
+    def _sync_research_controls(self, query: Optional[Query] = None) -> None:
+        cfg = self._view_config
+        if cfg is None:
+            return
+        cross = cfg.kind == "cross_section"
+        compare = cross and not cfg.transpose
+        with self.prevent(Select.Changed, Input.Changed):
+            self.query_one("#research-layout", Select).value = cfg.kind
+            focal = self.query_one("#research-focal", Select)
+            focal.display = not cross
+            if not cross:
+                scope = "metric" if cfg.kind == "time_series" else "entity"
+                members = list(dict.fromkeys(getattr(query, scope))) if query else []
+                selected = getattr(cfg, scope)
+                labels = self._labels()
+                focal.set_options([(label_for(labels, key), key) for key in members])
+                focal.value = (
+                    selected[0]
+                    if selected and selected[0] in members
+                    else (members[0] if len(members) == 1 else _NO_SELECTION)
+                )
+                focal.prompt = f"Choose {scope}"
+                focal.disabled = not members
+            obs = self.query_one("#research-observation", Select)
+            obs.display = cross
+            obs.value = cfg.observation
+            period = self.query_one("#research-period", Input)
+            period.display = cross
+            period.value = cfg.from_ if cfg.from_ and cfg.from_ == cfg.to else ""
+            for name in ("min", "max"):
+                field = self.query_one(f"#research-{name}", Input)
+                field.display = compare
+                value = getattr(cfg, f"{name}_value")
+                field.value = "" if value is None else str(value)
+        for field in ("value-column", "sort", "toggle-chart"):
+            self.query_one(f"#research-{field}").display = compare
+        self.query_one("#research-sort", Button).label = (
+            ("Sort ↑" if cfg.sort_direction == "asc" else "Sort ↓")
+            if cfg.sort_by == "value"
+            else "Sort"
+        )
+        self.query_one("#research-transpose", Button).label = (
+            "Transpose ✓" if cfg.transpose else "Transpose"
+        )
+        self._sync_value_column(query)
+
+    def _sync_value_column(self, query: Optional[Query]) -> None:
+        cfg = self._view_config
+        if cfg is None or cfg.kind != "cross_section" or cfg.transpose:
+            return
+        result_cols = self._result.get("columns", [])
+        options = [col["id"] for col in result_cols]
+        if not options and query is not None:
+            options = list(dict.fromkeys(cfg.metric or query.metric))
+        column = self.query_one("#research-value-column", Select)
+        labels = self._labels()
+        choices = [(label_for(labels, key), key) for key in options]
+        with self.prevent(Select.Changed):
+            if choices != self._value_options:
+                column.set_options(choices)
+                self._value_options = choices
+            value = cfg.value_column or (options[0] if options else None)
+            column.value = value if value in options else _NO_SELECTION
+            column.disabled = not options
+
+    def _remember_view(self, cfg: AnalyticalConfig) -> None:
+        self._view_config = cfg
+        self.kind = cfg.kind
+        remember = getattr(self.app, "remember_research_table_config", None)
+        if callable(remember):
+            remember(cfg)
+
+    def _change_layout(self, kind: AnalyticalKind) -> None:
+        cfg, query = self._view_config, self._bound_query()
+        if cfg is None or query is None or cfg.kind == kind:
+            return
+        self._remember_view(
+            replace(
+                cfg,
+                kind=kind,
+                metric=query.metric[:1] if kind == "time_series" else [],
+                entity=query.entity[:1] if kind == "multi_metric" else [],
+                value_column=None,
+                min_value=None,
+                max_value=None,
+                sort_by=None,
+                chart=False,
+                transpose=False,
+                from_=None,
+                to=None,
+            )
+        )
+        self._bounds_error = ""
+        self._result = {}
+        self._sync_research_controls(query)
+        self._request_load()
+
+    @on(Select.Changed)
+    def _research_select_changed(self, event: Select.Changed) -> None:
+        cfg = self._view_config
+        if (
+            cfg is None
+            or event.value is _NO_SELECTION
+            or event.value != event.select.value
+        ):
+            return
+        key, value = event.select.id, str(event.value)
+        if key == "research-layout":
+            self._change_layout(value)  # type: ignore[arg-type]
+            return
+        if key == "research-focal":
+            field = "metric" if cfg.kind == "time_series" else "entity"
+            if getattr(cfg, field) == [value]:
+                return
+            cfg = replace(cfg, **{field: [value]})
+        elif key == "research-observation":
+            if value == cfg.observation:
+                return
+            cfg = replace(cfg, observation=value)  # type: ignore[arg-type]
+        elif key == "research-value-column":
+            if value == (
+                cfg.value_column
+                or self._result.get("provenance", {}).get("value_column")
+            ):
+                return
+            cfg = replace(cfg, value_column=value)
+        else:
+            return
+        self._remember_view(cfg)
+        self._request_load()
+
+    @on(Input.Submitted, "#research-period")
+    def _research_period_submitted(self, event: Input.Submitted) -> None:
+        self._apply_research_period(event.value, report_error=True)
+
+    @on(Input.Changed, "#research-period")
+    def _research_period_changed(self, event: Input.Changed) -> None:
+        if event.input.has_focus and event.value == event.input.value:
+            self._apply_research_period(event.value)
+
+    def _apply_research_period(self, value: str, *, report_error: bool = False) -> None:
+        try:
+            text = value.strip()
+            selected = date.fromisoformat(text).isoformat() if text else None
+        except ValueError:
+            if report_error:
+                self.notify(
+                    "Enter an observation date as YYYY-MM-DD.", severity="warning"
+                )
+            return
+        cfg = self._view_config
+        if cfg is not None and (selected, selected) != (cfg.from_, cfg.to):
+            self._remember_view(replace(cfg, from_=selected, to=selected))
+            self._request_load(delay=0 if report_error else 0.2)
+
+    @on(Input.Changed, "#research-min, #research-max")
+    def _research_bounds_changed(self) -> None:
+        cfg = self._view_config
+        if cfg is None or cfg.kind != "cross_section" or cfg.transpose:
+            return
+        previous_error = self._bounds_error
+        changed = False
+        try:
+            values = [
+                self.query_one(f"#research-{name}", Input).value.strip()
+                for name in ("min", "max")
+            ]
+            lower, upper = [float(value) if value else None for value in values]
+            if any(
+                value is not None and not isfinite(value) for value in (lower, upper)
+            ):
+                raise ValueError()
+        except ValueError:
+            self._bounds_error = "Min and max must be numbers."
+        else:
+            if lower is not None and upper is not None and lower > upper:
+                self._bounds_error = "Min cannot be greater than max."
+            else:
+                self._bounds_error = ""
+                if (cfg.min_value, cfg.max_value) != (lower, upper):
+                    self._remember_view(replace(cfg, min_value=lower, max_value=upper))
+                    changed = True
+        if changed or previous_error != self._bounds_error:
+            self._request_load(delay=0.2)
+
+    @on(Button.Pressed)
+    def _research_button_clicked(self, event: Button.Pressed) -> None:
+        key = event.button.id
+        if key == "research-load":
+            if self._loading:
+                self._cancel_load()
+            else:
+                self._request_load()
+            return
+        cfg = self._view_config
+        if cfg is None:
+            return
+        if key == "research-sort":
+            if cfg.sort_by != "value":
+                cfg = replace(cfg, sort_by="value", sort_direction="desc")
+            elif cfg.sort_direction == "desc":
+                cfg = replace(cfg, sort_direction="asc")
+            else:
+                cfg = replace(cfg, sort_by=None)
+        elif key == "research-transpose":
+            if (
+                cfg.min_value is not None
+                or cfg.max_value is not None
+                or self._bounds_error
+            ):
+                self.notify("Clear min and max before transposing.", severity="warning")
+                return
+            cfg = replace(cfg, transpose=not cfg.transpose, chart=False)
+        elif key == "research-toggle-chart":
+            self._remember_view(replace(cfg, chart=not cfg.chart))
+            self._paint_research_surface()
+            return
+        elif key == "research-save-note":
+            save = getattr(self.app, "save_current_view_as_note", None)
+            if callable(save) and self._can_save_note():
+                save(cfg)
+            return
+        else:
+            return
+        self._remember_view(cfg)
+        self._sync_research_controls(self._bound_query())
+        self._request_load()
+
+    def _invalidate_load(self) -> int:
+        self._generation += 1
+        if self._loading:
+            self.app.workers.cancel_group(self, "table")
+        grid = self.query_one("#research-grid", DataTable)
+        if grid.columns:
+            grid.clear(columns=True)
+            self.query_one("#focus-strip", Static).update("")
+        self._loaded = False
+        self._result = {}
+        self._rows = []
+        self._metric_ids = []
+        return self._generation
+
+    def _request_load(self, *, delay: float = 0) -> None:
+        generation = self._invalidate_load()
+        if self._bounds_error:
+            self._set_status(self._bounds_error)
+            return
+        self._set_status("Loading values…", running=True)
+        self.load_table(generation, delay)
+
+    def _cancel_load(self) -> None:
+        self._invalidate_load()
+        self._set_status("Load cancelled. Press r to reload.")
+
+    def _can_save_note(self) -> bool:
+        # A note saves the view specification, independently of its latest run.
+        return (
+            self._view_config is not None
+            and not self._bounds_error
+            and self._bound_query() is not None
+        )
+
+    def _set_status(self, message: str, *, running: bool = False) -> None:
+        self._loading = running
+        self.query_one("#research-result", Static).update(message)
+        if self._research:
+            self.query_one("#research-load", Button).label = (
+                "Cancel" if running else "Reload"
+            )
+            self.query_one("#research-save-note", Button).disabled = (
+                not self._can_save_note()
+            )
+            self._paint_research_surface()
+        self.refresh_footer()
+
+    @work(exclusive=True, group="table")
+    async def load_table(
+        self, generation: Optional[int] = None, delay: float = 0
+    ) -> None:
+        generation = self._generation if generation is None else generation
+        worker = get_current_worker()
+        cfg, query = (
+            (self._view_config, self._bound_query())
+            if self._research
+            else self._legacy_view()
+        )
+        if cfg is None or query is None:
+            self._set_status("Open a named query in Research to load a table.")
+            return
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            evaluator = (
+                getattr(self.app, "evaluate_research_table", None)
+                if self._research
+                else None
+            )
+            if callable(evaluator):
+                result = await asyncio.to_thread(
+                    evaluator, cfg, should_cancel=lambda: worker.is_cancelled
+                )
+            else:
+                result = await asyncio.to_thread(
+                    evaluate_table,
+                    self.client,
+                    query,
+                    cfg,
+                    should_cancel=lambda: worker.is_cancelled,
+                )
+        except Exception as exc:
+            if (
+                generation == self._generation
+                and self.is_mounted
+                and not worker.is_cancelled
+            ):
+                self._set_status(f"Error loading values: {exc}")
+            return
+        if generation != self._generation or not self.is_mounted or worker.is_cancelled:
+            return
+        self._result = result
+        self._row_axis = result["row_axis"]
+        self._col_axis = result["column_axis"]
+        self._metric_ids = [column["id"] for column in result["columns"]]
+        self._rows = [
+            TableRow(row["id"], row["label"], row["values"]) for row in result["rows"]
+        ]
+        self._loaded = not result["blocked"]
+        self._col_index = 0
+        self._focus_mode = "row"
+        if self._research:
+            self._sync_value_column(query)
+        self._paint_grid()
+        issues = [item["message"] for item in result["issues"]]
+        if len(issues) > 2:
+            issues = [*issues[:2], f"{len(issues) - 2} more issues"]
+        name = query.name or f"Query {query.id}"
+        rows, columns = len(self._rows), len(self._metric_ids)
+        details = f"{name} · {rows} row{'' if rows == 1 else 's'} · {columns} column{'' if columns == 1 else 's'}"
+        common = result["provenance"].get("common_period")
+        if common:
+            details += f" · {common}"
+        self._set_status(" · ".join([details, *issues]))
+
+    def _paint_grid(self) -> None:
+        grid = self.query_one("#research-grid", DataTable)
+        if grid.columns:
+            grid.clear(columns=True)
+        if not self._loaded or not self._metric_ids:
+            return
+        grid.cursor_type = "row"
+        grid.add_column(self._row_axis.title(), key="row-header")
+        for column in self._result["columns"]:
+            key = column["id"]
+            label = self._axis_label(self._col_axis, key, column["label"])
+            if not self._research and self._col_axis == "metric":
+                label = self._short_metric_header(label)
+            if column["units"]:
+                label += f" ({column['units']})"
+            grid.add_column(label, key=f"value:{key}")
+        for row in self._rows:
+            text = self._axis_label(self._row_axis, row.entity_id, row.entity_label)
+            grid.add_row(
+                text,
+                *(
+                    (
+                        format_compact(value)
+                        if (value := row.values[key]) is not None
+                        else "—"
+                    )
+                    for key in self._metric_ids
+                ),
+                key=row.entity_id,
+            )
+        self._refresh_focus_chrome()
+
+    def _axis_label(self, axis: str, key: str, fallback: Optional[str] = None) -> str:
+        if axis != "period":
+            return self._labels().get(key) or fallback or key
+        return key
+
+    def _paint_research_surface(self) -> None:
+        cfg = self._view_config
+        charting = bool(
+            cfg and cfg.kind == "cross_section" and not cfg.transpose and cfg.chart
+        )
+        grid = self.query_one("#research-grid", DataTable)
+        chart = self.query_one("#research-chart", VerticalScroll)
+        grid.display = not charting
+        chart.display = charting
+        self.query_one("#focus-strip", Static).display = not charting
+        self.query_one("#research-toggle-chart", Button).label = (
+            "Table" if charting else "Chart"
+        )
+        if not charting:
+            return
+        text = self.query_one("#research-chart-text", Static)
+        column = self._result.get("provenance", {}).get("value_column")
+        values = [
+            (row.entity_label, row.values[column])
+            for row in self._rows
+            if column is not None and row.values.get(column) is not None
+        ]
+        if not values:
+            text.update("No values to chart." if not self._loading else "")
+            return
+        metadata = next(col for col in self._result["columns"] if col["id"] == column)
+        heading = self._axis_label("metric", column, metadata["label"])
+        if metadata["units"]:
+            heading += f" ({metadata['units']})"
+        scale = max(abs(value) for _, value in values) or 1
+        signed = any(value < 0 for _, value in values)
+        width = 12 if signed else 24
+        lines = [heading, ""]
+        for label, value in values:
+            bar = "█" * round(width * abs(value) / scale)
+            if signed:
+                left, right = (bar, "") if value < 0 else ("", bar)
+                bar = f"{left:>{width}}│{right:<{width}}"
+            else:
+                bar = f"{bar:<{width}}"
+            lines.append(f"{label[:20]:20} {bar} {format_compact(value)}")
+        text.update("\n".join(lines))
 
     def compose_body(self) -> ComposeResult:
-        with Vertical(id="table-body"):
-            with Vertical(classes="pane-container"):
-                yield Label(
-                    self._header_title(),
-                    classes="pane-header",
-                    id="table-header",
-                )
-                with Horizontal(id="kind-tabs"):
-                    yield ActionButton(
-                        "Cross-section",
-                        action_id="cross_section",
-                        shortcut="1",
-                        variant="tab",
-                        id="kind-cs",
-                    )
-                    yield ActionButton(
-                        "Time series",
-                        action_id="time_series",
-                        shortcut="2",
-                        variant="tab",
-                        id="kind-ts",
-                    )
-                    yield ActionButton(
-                        "Multi-metric",
-                        action_id="multi_metric",
-                        shortcut="3",
-                        variant="tab",
-                        id="kind-mm",
-                    )
-                yield Static("", id="table-meta")
-                yield Static(
-                    "Idle — press [bold]r[/bold] to load",
-                    id="table-status",
-                    markup=True,
-                )
-                yield Static("", id="focus-strip", markup=True)
-                yield Horizontal(id="col-header-row")
-                yield ListView(id="table-list")
+        if self._research:
+            yield from self._compose_research_controls()
+        status = "" if self._research else "Workspace · press r to load"
+        yield Static(status, id="research-result", markup=False)
+        yield Static("", id="focus-strip", markup=False)
+        yield DataTable(id="research-grid", cursor_type="row", zebra_stripes=True)
+        if self._research:
+            with VerticalScroll(id="research-chart"):
+                yield Static("", id="research-chart-text", markup=False)
 
     def on_mount(self) -> None:
         super().on_mount()
-        cfg = self._analytical_config()
-        if cfg is not None:
-            self.kind = cfg.kind
-            self.query_id = cfg.query_id
-        try:
-            self.query_one("#table-header", Label).update(self._header_title())
-        except Exception:
-            pass
-        self._paint_kind_tabs()
+        if self._research:
+            self._mount_research()
+            return
         action = None
         inv = getattr(self.app, "investigation", None)
         active = getattr(self.app, "active", None)
@@ -392,32 +730,14 @@ class TableScreen(BaseScreen):
                 action = None
         if action is not None:
             self._parent_overrides = action.context
-        self._render_idle_chrome()
-        self.query_one("#table-list", ListView).focus()
-        # Cheap coverage only — never auto-run /query.
-        self.load_preview()
+        self.query_one("#research-grid", DataTable).focus()
 
-    def _paint_kind_tabs(self) -> None:
-        mapping = {
-            "cross_section": "#kind-cs",
-            "time_series": "#kind-ts",
-            "multi_metric": "#kind-mm",
-        }
-        for kind, selector in mapping.items():
-            try:
-                btn = self.query_one(selector, ActionButton)
-            except Exception:
-                continue
-            btn.set_class(kind == self.kind, "-active")
+    def action_load(self) -> None:
+        self._request_load()
 
     def _switch_kind(self, kind: AnalyticalKind) -> None:
-        if kind == self.kind:
-            return
-        fn = getattr(self.app, "switch_research_table_kind", None)
-        if not callable(fn):
-            self.notify("Cannot switch analytical kind", severity="warning")
-            return
-        fn(kind, query_id=self.query_id, config_id=self.config_id)
+        if self._research:
+            self._change_layout(kind)
 
     def action_kind_cs(self) -> None:
         self._switch_kind("cross_section")
@@ -428,321 +748,20 @@ class TableScreen(BaseScreen):
     def action_kind_mm(self) -> None:
         self._switch_kind("multi_metric")
 
-    @on(ActionButton.Pressed)
-    def _kind_tab_pressed(self, event: ActionButton.Pressed) -> None:
-        if event.button_id not in {
-            "cross_section",
-            "time_series",
-            "multi_metric",
-        }:
-            return
-        event.stop()
-        self._switch_kind(event.button_id)  # type: ignore[arg-type]
-
     def footer_action_keys(self) -> list[str]:
+        if self._research:
+            keys = ["[bold]r[/bold] reload"]
+            if self._loading:
+                keys.append("[bold]Esc[/bold] cancel load")
+            elif self._loaded and self._view_config and not self._view_config.chart:
+                keys.extend(["[bold]tab[/bold] row/col", "[bold]enter[/bold] drill"])
+            return keys
         keys = ["[bold]r[/bold] load values"]
         if self._loaded:
             keys.append("[bold]tab[/bold] row/col")
             keys.append("[bold]enter[/bold] drill")
             keys.append("[bold]space[/bold] collect")
         return keys
-
-    def _coverage_summary(self, ctx: ResearchContext) -> str:
-        if self._preview_error:
-            return f"preview error: {self._preview_error}"
-        if not self._preview_loaded:
-            return "coverage pending…"
-        if not ctx.metric or not ctx.entity:
-            return "coverage n/a (need metric + entity)"
-        total = len(ctx.metric) * len(ctx.entity)
-        hit = len(self._preview)
-        return f"coverage {hit}/{total} pairs have series"
-
-    def _render_idle_chrome(self) -> None:
-        ctx = self._resolved_input_context()
-        bits = [self.kind.replace("_", "-")]
-        if self.query_id is not None:
-            bits.append(f"query #{self.query_id}")
-        if ctx.entity:
-            bits.append(f"{len(ctx.entity)} ent")
-        if ctx.metric:
-            bits.append(f"{len(ctx.metric)} met")
-        if ctx.series:
-            bits.append(f"{len(ctx.series)} ser")
-        if ctx.taxonomy:
-            bits.append(f"tax {ctx.taxonomy}")
-        self.query_one("#table-meta", Static).update(" · ".join(bits))
-        if not self._loaded:
-            if self._bound_query() is None and self.config_id:
-                self.query_one("#table-status", Static).update(
-                    "No named query bound — open Table from Research + "
-                    "and pick a query"
-                )
-            else:
-                cover = self._coverage_summary(ctx)
-                self.query_one("#table-status", Static).update(
-                    f"Idle — press [bold]r[/bold] to load · {cover}",
-                )
-            self.query_one("#focus-strip", Static).update("")
-            self._clear_header_row()
-
-    def action_load(self) -> None:
-        self.load_table()
-
-    @work(exclusive=True, group="table-preview")
-    async def load_preview(self) -> None:
-        """Hydrate metric×entity coverage via /preview (no /query)."""
-        ctx = self._resolved_input_context()
-        if not ctx.metric or not ctx.entity:
-            self._preview = {}
-            self._preview_loaded = True
-            self._preview_error = None
-            if not self._loaded:
-                self._render_idle_chrome()
-            return
-        try:
-            rows = await asyncio.to_thread(
-                self.client.preview,
-                metric=list(ctx.metric),
-                entity=list(ctx.entity),
-                limit=min(50, max(1, len(ctx.metric) * len(ctx.entity))),
-                offset=0,
-            )
-        except Exception as exc:
-            self._preview = {}
-            self._preview_loaded = True
-            self._preview_error = str(exc)
-            if not self._loaded:
-                self._render_idle_chrome()
-            return
-        self._preview = {(r.metric_id, r.entity_id): r for r in rows}
-        self._preview_loaded = True
-        self._preview_error = None
-        if not self._loaded:
-            self._render_idle_chrome()
-
-    def _clear_blocked_state(self) -> None:
-        self._blocked = False
-        self._block_message = ""
-        self._rows = []
-        self._metric_ids = []
-        self._loaded = False
-
-    def _show_blocked(self, message: str) -> None:
-        self._blocked = True
-        self._block_message = message
-        self._rows = []
-        self._metric_ids = []
-        self._loaded = False
-        self._col_index = 0
-        self._focus_mode = "row"
-        self._clear_header_row()
-        listing = self.query_one("#table-list", ListView)
-        listing.clear()
-        for line in message.splitlines() or [message]:
-            listing.append(ListItem(Label(line)))
-        status = self.query_one("#table-status", Static)
-        status.update("Blocked — resolve frequency/units, then press r")
-        self.refresh_footer()
-
-    @work(exclusive=True, group="table")
-    async def load_table(self) -> None:
-        cfg = self._analytical_config()
-        if cfg is not None:
-            self.kind = cfg.kind
-            self.query_id = cfg.query_id
-        ctx = self._resolved_input_context()
-        status = self.query_one("#table-status", Static)
-        if self.config_id and self._bound_query() is None:
-            status.update(
-                "Named query required — add metrics/entities to a query first"
-            )
-            return
-        if ctx.is_empty() and not ctx.taxonomy:
-            status.update(
-                "Nothing to query — add metrics/entities to the named query"
-            )
-            return
-        if self.kind == "time_series" and not ctx.metric:
-            status.update("Time series needs one metric on the query")
-            return
-        if self.kind == "multi_metric" and not ctx.entity:
-            status.update("Multi-metric needs one entity on the query")
-            return
-
-        status.update("Loading values…")
-        tail = 1
-        if self.kind in {"time_series", "multi_metric"}:
-            tail = cfg.history_tail if cfg else 24
-        kwargs: dict = {"tail": tail}
-        if ctx.metric:
-            kwargs["metric"] = (
-                list(ctx.metric[:1])
-                if self.kind == "time_series"
-                else list(ctx.metric)
-            )
-        if ctx.entity:
-            kwargs["entity"] = (
-                list(ctx.entity[:1])
-                if self.kind == "multi_metric"
-                else list(ctx.entity)
-            )
-        if ctx.series:
-            kwargs["series"] = list(ctx.series)
-        if ctx.taxonomy:
-            kwargs["taxonomy"] = ctx.taxonomy
-        # Frequency lives on AnalyticalConfig / Query — not ResearchContext.
-        freq = None
-        if cfg is not None and cfg.frequency and cfg.frequency != "?":
-            freq = cfg.frequency
-        else:
-            query = self._bound_query()
-            if (
-                query is not None
-                and query.frequency
-                and query.frequency != "?"
-            ):
-                freq = query.frequency
-        if freq:
-            kwargs["frequency"] = freq
-        if self.sort_by and self.kind == "cross_section":
-            kwargs["sort_by"] = self.sort_by
-        try:
-            series_list = await asyncio.to_thread(self.client.query, **kwargs)
-        except Exception as exc:
-            status.update(f"Error: {exc}")
-            return
-        report = check_series_compatibility(series_list, config=cfg)
-        if report.blocked:
-            self._show_blocked(explain_block(report))
-            return
-        self._clear_blocked_state()
-        if self.kind == "cross_section":
-            self._row_axis = "entity"
-            self._col_axis = "metric"
-            self._rows, self._metric_ids = self._build_rows(series_list, ctx)
-        elif self.kind == "time_series":
-            self._row_axis = "period"
-            self._col_axis = "entity"
-            self._rows, self._metric_ids = self._build_period_rows(
-                series_list,
-                column_ids=list(ctx.entity),
-                column_mode="entity",
-                max_periods=tail,
-            )
-        else:
-            self._row_axis = "period"
-            self._col_axis = "metric"
-            self._rows, self._metric_ids = self._build_period_rows(
-                series_list,
-                column_ids=list(ctx.metric),
-                column_mode="metric",
-                max_periods=tail,
-            )
-        self._loaded = True
-        self._col_index = 0
-        self._focus_mode = "row"
-        try:
-            self.query_one("#table-header", Label).update(self._header_title())
-        except Exception:
-            pass
-        self._rebuild_list()
-        self._refresh_focus_chrome()
-        cover = self._coverage_summary(ctx)
-        status.update(
-            f"{len(self._rows)} rows · {len(self._metric_ids)} cols · {cover}"
-        )
-        self.refresh_footer()
-
-    def _build_period_rows(
-        self,
-        series_list: list[TimeSeries],
-        *,
-        column_ids: list[str],
-        column_mode: str,
-        max_periods: int,
-    ) -> tuple[list[TableRow], list[str]]:
-        labels = self._labels()
-        periods, values = build_period_matrix(
-            series_list,
-            column_ids=column_ids,
-            column_mode=column_mode,  # type: ignore[arg-type]
-            max_periods=max_periods,
-        )
-        cols = list(column_ids) if column_ids else []
-        if not cols:
-            # Discover columns from values.
-            seen: list[str] = []
-            for bucket in values.values():
-                for cid in bucket:
-                    if cid not in seen:
-                        seen.append(cid)
-            cols = seen
-        rows: list[TableRow] = []
-        for period in periods:
-            bucket = values.get(period, {})
-            row = TableRow(
-                entity_id=period,
-                entity_label=period,
-                values={c: bucket.get(c) for c in cols},
-            )
-            rows.append(row)
-            if column_mode == "entity":
-                for c in cols:
-                    if c not in labels and hasattr(self.app, "remember_label"):
-                        pass
-        return rows, cols
-
-    def _build_rows(
-        self, series_list: list[TimeSeries], ctx: ResearchContext
-    ) -> tuple[list[TableRow], list[str]]:
-        labels = self._labels()
-        metric_order = list(ctx.metric) if ctx.metric else []
-        seen_metrics: list[str] = list(metric_order)
-        by_entity: dict[str, TableRow] = {}
-
-        prefer = set(ctx.entity) if ctx.entity else None
-        for ts in series_list:
-            mid = ts.series.metric_id or ""
-            if mid and mid not in seen_metrics:
-                seen_metrics.append(mid)
-            entity = pick_entity(ts.series.entities, prefer)
-            if entity is None:
-                continue
-            eid = entity.id
-            if eid not in by_entity:
-                by_entity[eid] = TableRow(
-                    entity_id=eid,
-                    entity_label=labels.get(eid) or entity.label or eid,
-                )
-            row = by_entity[eid]
-            if mid:
-                row.values[mid] = last_observation_value(ts)
-                row.series_by_metric[mid] = ts.series.id
-                rid = last_observation_release_id(ts)
-                if rid:
-                    row.release_by_metric[mid] = rid
-            if hasattr(self.app, "remember_label"):
-                self.app.remember_label(eid, row.entity_label)
-
-        if ctx.entity:
-            ordered = [by_entity[e] for e in ctx.entity if e in by_entity]
-            for eid, row in by_entity.items():
-                if eid not in ctx.entity:
-                    ordered.append(row)
-        else:
-            ordered = list(by_entity.values())
-
-        if self.sort_by == "value" and seen_metrics:
-            key_metric = seen_metrics[0]
-
-            def sort_key(r: TableRow) -> float:
-                v = r.values.get(key_metric)
-                return float("-inf") if v is None else v
-
-            ordered.sort(key=sort_key, reverse=True)
-
-        return ordered, seen_metrics
 
     def _active_metric_id(self) -> Optional[str]:
         if not self._metric_ids:
@@ -754,91 +773,25 @@ class TableScreen(BaseScreen):
     def _short_metric_header(self, metric_id: str) -> str:
         return metric_id[:COL_WIDTH].rjust(COL_WIDTH)
 
-    def _clear_header_row(self) -> None:
-        header = self.query_one("#col-header-row", Horizontal)
-        header.remove_children()
-
-    def _rebuild_header_row(self) -> None:
-        header = self.query_one("#col-header-row", Horizontal)
-        header.remove_children()
-        row_label = "PERIOD" if self._row_axis == "period" else "ENTITY"
-        header.mount(
-            Label(
-                f"{row_label:<{NAME_WIDTH}}",
-                classes="cell cell-entity cell-head",
-            )
-        )
-        for i, mid in enumerate(self._metric_ids):
-            classes = "cell cell-metric cell-head"
-            if self._focus_mode == "column" and i == self._col_index:
-                classes += " col-focus"
-            header.mount(
-                Label(self._short_metric_header(mid), classes=classes)
-            )
-
-    def _apply_focus_mode_class(self) -> None:
-        self.set_class(self._focus_mode == "column", "-focus-column")
-        self.set_class(self._focus_mode == "row", "-focus-row")
-
     def _refresh_focus_chrome(self) -> None:
         if not self._loaded:
             return
-        self._apply_focus_mode_class()
-        n = len(self._rows)
-        m = len(self._metric_ids)
-        mode = self._focus_mode.upper()
-        self.query_one("#table-header", Label).update(f"TABLE // {mode}")
-        self.query_one("#table-status", Static).update(
-            f"{n} rows · {m} metrics · focus={self._focus_mode} · tail=1"
-        )
+        row, col = self._highlighted_row(), self._active_metric_id()
         strip = self.query_one("#focus-strip", Static)
-        if self._focus_mode == "row":
-            row = self._highlighted_row()
-            if row is None:
-                strip.update("[bold]row[/bold]  —")
-            else:
-                strip.update(
-                    f"[bold]row[/bold]  {row.entity_label or row.entity_id}  "
-                    f"[dim]{row.entity_id}[/dim]"
-                )
-        else:
-            mid = self._active_metric_id()
-            if mid is None:
-                strip.update("[bold]column[/bold]  —")
-            else:
-                label = label_for(self._labels(), mid)
-                if label and label != mid:
-                    strip.update(
-                        f"[bold]column[/bold]  {mid}  [dim]{label}[/dim]"
-                    )
-                else:
-                    strip.update(f"[bold]column[/bold]  {mid}")
-        self._rebuild_header_row()
-
-    def _rebuild_list(self) -> None:
-        list_view = self.query_one("#table-list", ListView)
-        prev_index = list_view.index
-        list_view.clear()
-        for row in self._rows:
-            list_view.append(
-                EntityTableRow(
-                    row,
-                    self._metric_ids,
-                    name_width=NAME_WIDTH,
-                    col_width=COL_WIDTH,
-                    focus_mode=self._focus_mode,
-                    col_index=self._col_index,
-                )
+        if self._focus_mode == "column" and col is not None:
+            strip.update(
+                f"{self._col_axis.title()}: {self._axis_label(self._col_axis, col)}"
             )
-        if self._rows and prev_index is not None:
-            list_view.index = min(prev_index, len(self._rows) - 1)
-        self._refresh_focus_chrome()
+        elif row is not None:
+            strip.update(
+                f"{self._row_axis.title()}: {self._axis_label(self._row_axis, row.entity_id, row.entity_label)}"
+            )
+        else:
+            strip.update("")
 
     def _highlighted_row(self) -> Optional[TableRow]:
-        child = self.query_one("#table-list", ListView).highlighted_child
-        if isinstance(child, EntityTableRow):
-            return child.row
-        return None
+        index = self.query_one("#research-grid", DataTable).cursor_row
+        return self._rows[index] if 0 <= index < len(self._rows) else None
 
     def _entity_drill_option(self, row: TableRow) -> DrillOption:
         return DrillOption(
@@ -858,9 +811,7 @@ class TableScreen(BaseScreen):
             title=f"Metric · {mlabel}",
             detail=metric_id,
             action_type="metric",
-            context=focus_replace_context(
-                self._parent_overrides, metric=[metric_id]
-            ),
+            context=focus_replace_context(self._parent_overrides, metric=[metric_id]),
             description=f"Metric {mlabel}",
         )
 
@@ -887,68 +838,83 @@ class TableScreen(BaseScreen):
         )
 
     def _drill_options(self) -> list[DrillOption]:
-        """Entity / metric / release options for the focused cell."""
-        row = self._highlighted_row()
-        mid = self._active_metric_id()
-        options: list[DrillOption] = []
-        if self._focus_mode == "column":
-            if mid is not None:
-                options.append(self._metric_drill_option(mid))
-            if row is not None and mid is not None:
-                rid = row.release_by_metric.get(mid)
-                if rid:
-                    options.append(self._release_drill_option(row, mid, rid))
-            return options
-        if row is None:
+        """Use displayed cell provenance for drill targets in both entry modes."""
+        row, column = self._highlighted_row(), self._active_metric_id()
+        if not self._research and self._focus_mode == "row" and row is None:
             return []
-        options.append(self._entity_drill_option(row))
-        if mid is not None:
-            options.append(self._metric_drill_option(mid))
-            rid = row.release_by_metric.get(mid)
-            if rid:
-                options.append(self._release_drill_option(row, mid, rid))
+        row_id = row.entity_id if row else None
+        cell = (
+            self._result.get("provenance", {})
+            .get("cells", {})
+            .get(row_id, {})
+            .get(column, {})
+        )
+        axes = {self._col_axis: column, self._row_axis: row_id}
+        entity_id = cell.get("entity_id") or axes.get("entity")
+        metric_id = cell.get("metric_id") or axes.get("metric")
+        release_id = cell.get("release_id") or (
+            row.release_by_metric.get(column) if row else None
+        )
+        entity_name = (
+            self._axis_label(
+                "entity",
+                entity_id,
+                row.entity_label if row and row_id == entity_id else None,
+            )
+            if entity_id is not None
+            else None
+        )
+        options = []
+        if entity_id is not None and (self._research or self._focus_mode == "row"):
+            options.append(self._entity_drill_option(TableRow(entity_id, entity_name)))
+        if metric_id is not None:
+            options.append(self._metric_drill_option(metric_id))
+        if release_id and entity_id and metric_id:
+            value = cell.get("value") if cell else row.values.get(column)
+            display = TableRow(entity_id, entity_name, {metric_id: value})
+            options.append(self._release_drill_option(display, metric_id, release_id))
+        if self._focus_mode == "column":
+            options.sort(key=lambda option: option.action_type != self._col_axis)
         return options
 
     def action_collect(self) -> None:
-        row = self._highlighted_row()
-        mid = self._active_metric_id()
-        entity_id = None
-        metric_id = None
-        remember = getattr(self.app, "remember_label", None)
-        if row is not None:
-            entity_id = row.entity_id
-            if callable(remember):
-                remember(entity_id, row.entity_label or entity_id)
-        if mid is not None:
-            metric_id = mid
-            if callable(remember):
-                remember(mid, label_for(self._labels(), mid))
+        row, column = self._highlighted_row(), self._active_metric_id()
         if self._focus_mode == "column":
-            if metric_id is None:
-                self.notify("No metric column to collect", severity="warning")
-                return
-        elif entity_id is None:
-            self.notify("No row to collect", severity="warning")
-            return
+            axis, member = self._col_axis, column
+        else:
+            axis, member = self._row_axis, row.entity_id if row else None
         collect = getattr(self.app, "_collect_resource", None)
         if not callable(collect):
             self.notify("Cannot collect onto query", severity="warning")
             return
-        if self._focus_mode == "column" and metric_id is not None:
-            collect("metric", metric_id)
-        elif entity_id is not None:
-            collect("entity", entity_id)
+        if axis not in {"metric", "entity"} or member is None:
+            return
+        remember = getattr(self.app, "remember_label", None)
+        if callable(remember):
+            remember(
+                member,
+                self._axis_label(
+                    axis,
+                    member,
+                    row.entity_label if row and row.entity_id == member else None,
+                ),
+            )
+        collect(axis, member)
         if (
-            self._focus_mode != "column"
-            and metric_id is not None
-            and callable(collect)
+            not self._research
+            and axis == "entity"
+            and self._focus_mode == "row"
+            and column
         ):
-            collect("metric", metric_id)
+            collect("metric", column)
 
     def action_confirm(self) -> None:
         # Assistant proposal pending — Enter means accept, not drill.
         accept = getattr(self, "action_assistant_accept", None)
-        if callable(accept) and getattr(self, "_assistant_has_pending", lambda: False)():
+        if (
+            callable(accept)
+            and getattr(self, "_assistant_has_pending", lambda: False)()
+        ):
             accept()
             return
         if not self._loaded:
@@ -964,11 +930,7 @@ class TableScreen(BaseScreen):
         if len(options) == 1:
             self._open_drill_option(options[0])
             return
-        heading = (
-            "DRILL · column"
-            if self._focus_mode == "column"
-            else "DRILL · row"
-        )
+        heading = "DRILL · column" if self._focus_mode == "column" else "DRILL · row"
         self.app.push_screen(
             DrillDownModal(options, heading=heading),
             self._on_drill_chosen,
@@ -992,38 +954,35 @@ class TableScreen(BaseScreen):
         )
 
     def action_cycle_focus(self) -> None:
-        if not self._loaded:
-            return
-        self._focus_mode = "column" if self._focus_mode == "row" else "row"
-        self._rebuild_list()
-        self.refresh_footer()
+        if self._loaded:
+            self._focus_mode = "column" if self._focus_mode == "row" else "row"
+            self._paint_cursor()
 
     def action_cycle_focus_reverse(self) -> None:
         self.action_cycle_focus()
 
+    def _paint_cursor(self) -> None:
+        grid = self.query_one("#research-grid", DataTable)
+        grid.cursor_type = self._focus_mode
+        grid.move_cursor(column=self._col_index + 1)
+        self._refresh_focus_chrome()
+
     def _move_column(self, delta: int) -> None:
-        if not self._metric_ids:
-            return
-        self._col_index = (self._col_index + delta) % len(self._metric_ids)
-        self._rebuild_list()
+        if self._metric_ids:
+            self._col_index = (self._col_index + delta) % len(self._metric_ids)
+            self._paint_cursor()
 
     def action_cursor_down(self) -> None:
         if self._focus_mode == "column":
             self._move_column(+1)
-            return
-        lv = self.query_one("#table-list", ListView)
-        if hasattr(lv, "action_cursor_down"):
-            lv.action_cursor_down()
-        self._refresh_focus_chrome()
+        else:
+            self.query_one("#research-grid", DataTable).action_cursor_down()
 
     def action_cursor_up(self) -> None:
         if self._focus_mode == "column":
             self._move_column(-1)
-            return
-        lv = self.query_one("#table-list", ListView)
-        if hasattr(lv, "action_cursor_up"):
-            lv.action_cursor_up()
-        self._refresh_focus_chrome()
+        else:
+            self.query_one("#research-grid", DataTable).action_cursor_up()
 
     def action_cursor_left(self) -> None:
         if not self._loaded or not self._metric_ids:
@@ -1041,10 +1000,50 @@ class TableScreen(BaseScreen):
         self._move_column(+1)
         self.refresh_footer()
 
-    @on(ListView.Highlighted, "#table-list")
-    def on_row_highlighted(self, event: ListView.Highlighted) -> None:
-        if self._loaded and self._focus_mode == "row":
+    @on(DataTable.RowHighlighted, "#research-grid")
+    def _on_research_row_highlighted(self) -> None:
+        self._refresh_focus_chrome()
+
+    @on(DataTable.ColumnHighlighted, "#research-grid")
+    def _on_research_column_highlighted(
+        self, event: DataTable.ColumnHighlighted
+    ) -> None:
+        if self._metric_ids:
+            self._col_index = max(
+                0, min(event.cursor_column - 1, len(self._metric_ids) - 1)
+            )
             self._refresh_focus_chrome()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if self._research:
+            if action == "cycle_focus_reverse":
+                return False
+            if action in {
+                "confirm",
+                "cycle_focus",
+                "cursor_down",
+                "cursor_up",
+                "cursor_left",
+                "cursor_right",
+                "collect",
+            } and not isinstance(self.focused, DataTable):
+                return False
+            if isinstance(self.focused, (Input, Select)) and action in {
+                "load",
+                "kind_cs",
+                "kind_ts",
+                "kind_mm",
+            }:
+                return False
+        return super().check_action(action, parameters)
+
+    def action_shell_escape(self) -> None:
+        if self._loading:
+            if self.cancel_assistant() or self.cancel_bug_report():
+                return
+            self._cancel_load()
+            return
+        super().action_shell_escape()
 
 
 def create_table_screen(
@@ -1055,6 +1054,7 @@ def create_table_screen(
     config_id=None,
     kind=None,
     query_id=None,
+    config=None,
     **kwargs,
 ):
     return TableScreen(
@@ -1065,6 +1065,7 @@ def create_table_screen(
         config_id=config_id,
         kind=kind,
         query_id=query_id,
+        config=config,
     )
 
 
@@ -1074,7 +1075,7 @@ TABLE = register(
         name="Table",
         description=(
             "Analytical table over a named query (cross_section, time_series, "
-            "or multi_metric). Hard-blocks mixed frequency/units. Press r to load."
+            "or multi_metric). Hard-blocks mixed frequency/units."
         ),
         create_screen=create_table_screen,
         arguments=(
@@ -1102,7 +1103,7 @@ TABLE = register(
             ),
         ),
         bindings=(
-            ActionBinding("r", "load", "Load values for the bound named query"),
+            ActionBinding("r", "load", "Reload values for the bound query"),
             ActionBinding("tab", "cycle_focus", "Toggle row vs column focus"),
             ActionBinding(
                 "h / l · ←/→ · j/k",
@@ -1117,7 +1118,7 @@ TABLE = register(
             ActionBinding(
                 "space",
                 "collect",
-                "Collect focused entity and metric into the workspace",
+                "Collect the focused entity or metric onto a query",
             ),
         ),
         example=':add table --args \'{"sort_by":"value"}\'',

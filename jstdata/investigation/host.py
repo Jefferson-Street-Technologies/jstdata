@@ -10,7 +10,6 @@ import copy
 import threading
 import time
 from pathlib import Path
-from dataclasses import dataclass, field
 from typing import NamedTuple, Optional, Sequence
 
 from textual import events, on
@@ -41,9 +40,9 @@ from .command_palette import CommandPalette
 from .commands import CommandError, ParsedCommand, parse_command_line
 from .model import (
     DEFAULT_WORKSPACE_ID,
+    Action,
     Investigation,
     InvestigationError,
-    QueryNote,
     ResearchContext,
     ROOT_ACTION_ID,
     Workspace,
@@ -151,6 +150,27 @@ class InvalidStateScreen(Screen):
                 "or press q to quit.",
                 id="invalid-hint",
             )
+
+
+class SessionResultScreen(ModalScreen[None]):
+    BINDINGS = [Binding("escape", "dismiss", "Close", show=False)]
+    DEFAULT_CSS = """
+    SessionResultScreen { align: center middle; background: $background 65%; }
+    SessionResultScreen > Vertical { width: 85%; height: 75%; background: $surface; padding: 1 2; }
+    SessionResultScreen TextArea { height: 1fr; border: none; }
+    """
+
+    def __init__(self, title, data):
+        super().__init__()
+        self.heading = title
+        self.data = data
+
+    def compose(self) -> ComposeResult:
+        import json
+
+        with Vertical():
+            yield Label(f"{self.heading} · Esc close", markup=False)
+            yield TextArea(json.dumps(self.data, indent=2, default=str), read_only=True)
 
 
 class ConfirmForceModal(ModalScreen[bool]):
@@ -450,301 +470,6 @@ class AnnotationModal(ModalScreen[str | None]):
         self.dismiss(None)
 
 
-@dataclass
-class QueryAnnotationEdit:
-    """Result of the query annotation editor (commentary + notes_on)."""
-
-    annotations: str
-    notes_on: list[QueryNote] = field(default_factory=list)
-
-
-class QueryAnnotationModal(ModalScreen[QueryAnnotationEdit | None]):
-    """Edit all query annotation forms: freeform commentary and notes_on."""
-
-    DEFAULT_CSS = """
-    QueryAnnotationModal {
-        align: center middle;
-        background: rgba(0, 0, 0, 0.45);
-    }
-    #qanno-box {
-        width: 84;
-        height: 36;
-        max-height: 90%;
-        border: tall #4ade80;
-        background: #111111;
-        padding: 1 2;
-    }
-    #qanno-kicker {
-        color: #4ade80;
-        text-style: bold;
-        height: 1;
-    }
-    #qanno-scope {
-        color: #888;
-        height: 2;
-        margin-bottom: 1;
-    }
-    #qanno-section-commentary, #qanno-section-notes {
-        color: #e5e5e5;
-        text-style: bold;
-        height: 1;
-        margin-top: 0;
-        margin-bottom: 0;
-    }
-    #qanno-name-label, #qanno-body-label, #qanno-add-label {
-        color: #888;
-        height: 1;
-    }
-    #qanno-name, #qanno-note-text, #qanno-note-series,
-    #qanno-note-from, #qanno-note-to {
-        width: 100%;
-        background: #0a0a0a;
-        border: solid #333;
-    }
-    #qanno-name { height: 3; margin-bottom: 0; }
-    #qanno-body {
-        width: 100%;
-        height: 6;
-        background: #0a0a0a;
-        border: solid #333;
-        margin-bottom: 1;
-    }
-    #qanno-notes-list {
-        height: auto;
-        min-height: 3;
-        max-height: 8;
-        background: #0a0a0a;
-        border: solid #333;
-        padding: 0 1;
-        margin-bottom: 1;
-        color: #e0e0e0;
-    }
-    #qanno-add-row {
-        height: 1;
-        margin-bottom: 0;
-    }
-    #qanno-note-text { width: 1fr; height: 3; }
-    #qanno-note-series { width: 1fr; height: 3; }
-    #qanno-dates { height: 3; }
-    #qanno-note-from, #qanno-note-to { width: 1fr; height: 3; }
-    #qanno-add-btn { margin-top: 0; }
-    #qanno-error {
-        color: #f87171;
-        height: 1;
-        margin-top: 0;
-    }
-    #qanno-hint { color: #888; height: 1; margin-top: 1; }
-    #qanno-series-hint {
-        color: #666;
-        height: 1;
-        margin-bottom: 0;
-    }
-    """
-
-    BINDINGS = [
-        Binding("ctrl+s", "save", "Save", show=False),
-        Binding("escape", "cancel", "Cancel", show=False),
-    ]
-
-    def __init__(
-        self,
-        *,
-        title: str,
-        text: str = "",
-        notes_on: Sequence[QueryNote] | None = None,
-        series_choices: Sequence[str] | None = None,
-    ) -> None:
-        from .nav import unpack_annotation
-
-        super().__init__()
-        self._title = title
-        # Avoid Textual Widget._name — use dedicated annotation fields.
-        self._anno_name, self._anno_body = unpack_annotation(text)
-        self._notes: list[QueryNote] = [
-            QueryNote(
-                text=n.text,
-                series=n.series,
-                from_=n.from_,
-                to=n.to,
-            )
-            for n in (notes_on or [])
-        ]
-        self._series_choices = [s for s in (series_choices or []) if s]
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="qanno-box"):
-            yield Label(self._title, id="qanno-kicker")
-            yield Label(
-                "Two kinds: freeform commentary on the query, and notes pinned "
-                "to a series and/or date range (notes_on).",
-                id="qanno-scope",
-            )
-            yield Label("1 · Query commentary", id="qanno-section-commentary")
-            yield Label("Name (optional heading)", id="qanno-name-label")
-            yield Input(
-                value=self._anno_name,
-                placeholder="e.g. Takeaway, Risk, Open question…",
-                id="qanno-name",
-            )
-            yield Label("Body", id="qanno-body-label")
-            yield TextArea(self._anno_body, id="qanno-body")
-            yield Label("2 · Notes on series / periods", id="qanno-section-notes")
-            yield Static("", id="qanno-notes-list", markup=True)
-            if self._series_choices:
-                preview = ", ".join(self._series_choices[:4])
-                more = "…" if len(self._series_choices) > 4 else ""
-                yield Label(
-                    f"Series on this query: {preview}{more}",
-                    id="qanno-series-hint",
-                )
-            yield Label(
-                "Add note (needs text + series and/or from/to)",
-                id="qanno-add-label",
-            )
-            yield Input(
-                placeholder="Note text…",
-                id="qanno-note-text",
-            )
-            yield Input(
-                placeholder="Series id (optional)",
-                id="qanno-note-series",
-            )
-            with Horizontal(id="qanno-dates"):
-                yield Input(placeholder="From YYYY-MM-DD", id="qanno-note-from")
-                yield Input(placeholder="To YYYY-MM-DD", id="qanno-note-to")
-            with Horizontal(id="qanno-add-row"):
-                yield ActionButton(
-                    "+ Add note",
-                    action_id="add_note",
-                    variant="secondary",
-                    id="qanno-add-btn",
-                )
-                yield ActionButton(
-                    "Remove last",
-                    action_id="rm_last_note",
-                    variant="ghost",
-                    id="qanno-rm-btn",
-                )
-            yield Label("", id="qanno-error")
-            yield Label(
-                "[bold]ctrl+s[/bold] save all  ·  "
-                "[bold]shift+enter[/bold] newline in body  ·  "
-                "[bold]esc[/bold] cancel",
-                id="qanno-hint",
-                markup=True,
-            )
-
-    def on_mount(self) -> None:
-        self._rebuild_notes_list()
-        self.query_one("#qanno-name", Input).focus()
-
-    def _rebuild_notes_list(self) -> None:
-        listing = self.query_one("#qanno-notes-list", Static)
-        if not self._notes:
-            listing.update("[dim]No series/period notes yet.[/]")
-            return
-        lines: list[str] = []
-        for i, note in enumerate(self._notes):
-            span = ""
-            if note.from_ or note.to:
-                span = f" · {note.from_ or '…'}–{note.to or '…'}"
-            series = f" · {note.series}" if note.series else ""
-            text = note.text.replace("\n", " ")
-            if len(text) > 56:
-                text = text[:55] + "…"
-            lines.append(
-                f"[bold #86efac]{i + 1:02d}[/] {escape(text)}"
-                f"[dim]{escape(series + span)}[/]"
-            )
-        listing.update("\n".join(lines))
-
-    def _set_error(self, message: str = "") -> None:
-        self.query_one("#qanno-error", Label).update(message)
-
-    def _add_note_from_form(self) -> None:
-        text = self.query_one("#qanno-note-text", Input).value
-        series = self.query_one("#qanno-note-series", Input).value
-        date_from = self.query_one("#qanno-note-from", Input).value
-        date_to = self.query_one("#qanno-note-to", Input).value
-        payload = {
-            "text": text,
-            "series": series.strip() or None,
-            "from": date_from.strip() or None,
-            "to": date_to.strip() or None,
-        }
-        # Drop nulls so from_dict validation matches CLI annotate.
-        payload = {k: v for k, v in payload.items() if v is not None}
-        try:
-            note = QueryNote.from_dict(payload, label="note")
-        except InvestigationError as exc:
-            self._set_error(str(exc))
-            return
-        self._notes.append(note)
-        self._set_error("")
-        self.query_one("#qanno-note-text", Input).value = ""
-        self.query_one("#qanno-note-series", Input).value = ""
-        self.query_one("#qanno-note-from", Input).value = ""
-        self.query_one("#qanno-note-to", Input).value = ""
-        self._rebuild_notes_list()
-        self.query_one("#qanno-note-text", Input).focus()
-
-    def on_action_button_pressed(self, event: ActionButton.Pressed) -> None:
-        event.stop()
-        if event.button_id == "add_note":
-            self._add_note_from_form()
-            return
-        if event.button_id == "rm_last_note":
-            if self._notes:
-                self._notes.pop()
-                self._rebuild_notes_list()
-                self._set_error("")
-            else:
-                self._set_error("No series/period notes to remove")
-
-    def on_key(self, event) -> None:  # noqa: ANN001
-        if event.key == "shift+enter":
-            focused = self.focused
-            if isinstance(focused, TextArea):
-                focused.insert("\n")
-                event.stop()
-                event.prevent_default()
-            return
-        if event.key == "enter":
-            focused = self.focused
-            # Enter in the add-note fields appends; elsewhere saves.
-            if isinstance(focused, Input) and focused.id in {
-                "qanno-note-text",
-                "qanno-note-series",
-                "qanno-note-from",
-                "qanno-note-to",
-            }:
-                self._add_note_from_form()
-                event.stop()
-                event.prevent_default()
-                return
-            if isinstance(focused, TextArea) and focused.id == "qanno-body":
-                # Don't save on Enter in body — use ctrl+s (shift+enter = newline).
-                return
-            self.action_save()
-            event.stop()
-            event.prevent_default()
-
-    def action_save(self) -> None:
-        from .nav import pack_annotation
-
-        name = self.query_one("#qanno-name", Input).value
-        body = self.query_one("#qanno-body", TextArea).text
-        self.dismiss(
-            QueryAnnotationEdit(
-                annotations=pack_annotation(name, body),
-                notes_on=list(self._notes),
-            )
-        )
-
-    def action_cancel(self) -> None:
-        self.dismiss(None)
-
-
 class PublishOutcome(NamedTuple):
     """How a TUI publish ended: a link, or an error to show."""
 
@@ -758,8 +483,8 @@ class InvestigationHost(App):
 
     CSS = """
     Screen {
-        background: #0a0a0a;
-        color: #e0e0e0;
+        background: $background;
+        color: $foreground;
         layers: assistant;
     }
     """
@@ -820,7 +545,7 @@ class InvestigationHost(App):
         Binding("F", "feedback_prompt", "Feedback", key_display="F"),
         Binding("exclamation_mark", "bug_report", "Bug report", key_display="!"),
         Binding("A", "open_assistant", "Assistant", key_display="A"),
-        Binding("s", "save_active_query", "Save query", show=False),
+        Binding("s", "save_active_query", "Save view as Note", show=False),
         # Shift+X removes the open query/resource (lowercase x = chart toggle).
         Binding("X", "remove_active_sidebar_target", "Remove tile", show=False),
         # UI navigation history (distinct from action-log / H history).
@@ -851,6 +576,13 @@ class InvestigationHost(App):
             pass
         self.client = client
         self.app_dir = app_dir
+        from .shell.themes import register_shell_themes
+
+        register_shell_themes(self)
+        self._session_snapshot = None
+        self._session_revision = None
+        self._route: Action | None = None
+        self._route_back: list[Action | None] = []
         self.project_id: str | None = None
         self.project: Project | None = None
         self.investigation: Investigation | None = None
@@ -858,6 +590,7 @@ class InvestigationHost(App):
         self.workspace = Workspace()
         self.input_context = ResearchContext()
         self.labels: dict[str, str] = {}
+        self._label_attempted: set[str] = set()
         from .shell import ShellTabState
 
         self.shell_tabs = ShellTabState()
@@ -982,13 +715,35 @@ class InvestigationHost(App):
                 return
             self.investigation = inv
             self.investigation.validate()
-            ws = self.investigation.get_workspace(self.active.workspace)
+            ws = Workspace() if self._session_runtime else inv.workspace
             self.workspace = ws
             self._ws_fingerprint = ws.resource_fingerprint()
-            self._snapshot_mtimes()
+            if not self._session_runtime:
+                self._snapshot_mtimes()
         except (InvestigationError, OSError, KeyError):
             return
-        self.refresh_workspace_drawer()
+        if not self._session_runtime:
+            self.refresh_workspace_drawer()
+        if self._session_runtime:
+            refresh_live = getattr(self.screen, "refresh_live", None)
+            if callable(refresh_live):
+                refresh_live()
+            set_notes = getattr(self.screen, "set_notes", None)
+            session = self._session_snapshot
+            if callable(set_notes) and session:
+                set_notes(list(session.notes.values()))
+            if session:
+                for tab in self.shell_tabs.list_minors("research"):
+                    qid = tab.payload.get("query_id")
+                    nid = tab.payload.get("note_id")
+                    if qid is not None and (qid not in session.queries or (nid and nid not in session.notes)):
+                        active = self.shell_tabs.active_id() == tab.id
+                        self.shell_tabs.close_minor(tab.id, major="research")
+                        if active:
+                            self._activate_minor_tab(self.shell_tabs.active_id())
+                    elif qid is not None and not nid:
+                        tab.label = session.queries[qid].name or f"Query {qid}"
+            self.refresh_shell_chrome()
 
     def refresh_workspace_drawer(self) -> None:
         for screen in self.screen_stack:
@@ -1021,7 +776,7 @@ class InvestigationHost(App):
         if not self.investigation or not self.active:
             return get_action("home")
         try:
-            action = self.investigation.get_action(self.active.action)
+            action = self._route or self.investigation.get_action(self.active.action)
             return get_action(action.type)
         except (InvestigationError, KeyError):
             return get_action("home")
@@ -1033,34 +788,42 @@ class InvestigationHost(App):
             self._active_mtime = None
         if self.active is not None:
             try:
-                self._inv_mtime = self._inv_file().stat().st_mtime
+                stat = self._inv_file().stat()
+                self._inv_mtime = stat.st_mtime
             except OSError:
                 self._inv_mtime = None
 
+    @property
+    def _session_runtime(self) -> bool:
+        return self._session_snapshot is not None and self.coach is None
+
+    def _read_session_snapshot(self, sid):
+        from .session_store import load_session_snapshot, session_yaml_path
+
+        # A concurrent replacement after this stat is seen on the next poll,
+        # even if it happens between reading the YAML and refreshing the UI.
+        mtime = session_yaml_path(sid, app_dir=self.app_dir).stat().st_mtime_ns
+        snapshot, revision = load_session_snapshot(sid, app_dir=self.app_dir)
+        self._session_snapshot, self._session_revision, self._inv_mtime = snapshot, revision, mtime
+        return snapshot
+
     def _load_active_investigation(self):
-        """Load Investigation from Session YAML when possible, else project file."""
-        from .session_store import load_session, session_exists
+        """Refresh the pinned Session, or read an explicit legacy target."""
+        from .session_store import session_exists
 
         assert self.active is not None
-        sid = getattr(self.active, "session", None)
-        if sid and session_exists(sid, app_dir=self.app_dir):
-            return load_session(sid, app_dir=self.app_dir).to_investigation()
-        if session_exists(self.active.investigation, app_dir=self.app_dir):
-            return load_session(
-                self.active.investigation, app_dir=self.app_dir
-            ).to_investigation()
+        sid = self.active.session or self.active.investigation
+        if self.coach is None and session_exists(sid, app_dir=self.app_dir):
+            return self._read_session_snapshot(sid).to_investigation()
+        self._session_snapshot = None
         if self.project_id is None:
             return None
-        return load_project_investigation(
-            self.project_id,
-            self.active.investigation,
-            app_dir=self.app_dir,
-        )
+        return load_project_investigation(self.project_id, self.active.investigation, app_dir=self.app_dir)
 
     def _reload_everything(self, *, force_screen: bool = False) -> None:
         try:
             from .project import Project
-            from .session_store import load_session, session_exists
+            from .session_store import session_exists
 
             self.active = load_active(app_dir=self.app_dir)
             sid = getattr(self.active, "session", None)
@@ -1068,44 +831,18 @@ class InvestigationHost(App):
                 sid and session_exists(sid, app_dir=self.app_dir)
             ) or session_exists(self.active.investigation, app_dir=self.app_dir)
 
-            if session_backed:
-                from .project_store import project_exists as _project_exists
-
+            self._route = None
+            self._route_back.clear()
+            self._session_snapshot = None
+            if session_backed and self.coach is None:
                 if not sid or not session_exists(sid, app_dir=self.app_dir):
                     sid = self.active.investigation
-                session = load_session(sid, app_dir=self.app_dir)
+                session = self._read_session_snapshot(sid)
                 self.investigation = session.to_investigation()
-                project_id = self.active.project or sid
-                if _project_exists(project_id, app_dir=self.app_dir):
-                    try:
-                        self.project = load_project(
-                            project_id, app_dir=self.app_dir
-                        )
-                    except (InvestigationError, OSError):
-                        self.project = Project(
-                            id=sid,
-                            title=session.title or sid,
-                            investigations=[self.investigation.id],
-                        )
-                        project_id = sid
-                else:
-                    self.project = Project(
-                        id=sid,
-                        title=session.title or sid,
-                        investigations=[self.investigation.id],
-                    )
-                    project_id = sid
-                self.project_id = project_id
-                if (
-                    self.active.project != project_id
-                    or self.active.session != sid
-                    or self.active.investigation != self.investigation.id
-                ):
-                    self.active.project = project_id
-                    self.active.session = sid
-                    self.active.investigation = self.investigation.id
-                    save_active(self.active, app_dir=self.app_dir)
-                self._refresh_inv_titles()
+                self.project_id = sid
+                self.project = Project(id=sid, title=session.title, investigations=[sid])
+                self.active = ActiveContext(session=sid, investigation=sid, project=sid)
+                self._inv_titles = {sid: session.title}
             else:
                 project_id = self.active.project
                 if project_id is None:
@@ -1135,19 +872,17 @@ class InvestigationHost(App):
                 save_active(self.active, app_dir=self.app_dir)
             ws = self.investigation.get_workspace(self.active.workspace)
             _ = self.investigation.get_action(self.active.action)
-            self._apply_workspace(ws)
+            self._apply_workspace(Workspace() if self._session_runtime else ws)
             self._order = self.investigation.bfs_order()
             self._ws_order = self.investigation.workspace_order()
             self._invalid = False
-            self._snapshot_mtimes()
-            # Always keep one default draft query (staging bag; workspace vestigial).
-            try:
-                self.ensure_draft_query()
-            except InvestigationError:
-                pass
-            if force_screen or not isinstance(self.screen, Screen):
-                self._show_current_action(reset=True)
+            if self._session_runtime:
+                from .shell import ShellTabState
+
+                self.shell_tabs = ShellTabState()
+                self.switch_major_tab("research")
             else:
+                self._snapshot_mtimes()
                 self._show_current_action(reset=force_screen)
         except (InvestigationError, OSError, KeyError) as exc:
             self._enter_invalid(str(exc))
@@ -1157,6 +892,9 @@ class InvestigationHost(App):
         self.workspace = ws
         self._ws_fingerprint = ws.resource_fingerprint()
         self.labels = {}
+        self._label_attempted.clear()
+        if self._session_runtime:
+            return  # The query rail will request missing labels once.
         # Hydrate off the UI thread — /resource can stall and freeze Textual.
         self.run_worker(
             self._hydrate_labels_worker,
@@ -1203,19 +941,21 @@ class InvestigationHost(App):
 
     def _hydrate_missing_labels(self, typed: list[tuple[str, str]]) -> None:
         """Background-fetch labels for query resources not yet in ``self.labels``."""
-        pending = [(t, i) for t, i in typed if i and i not in self.labels]
+        pending = list(dict.fromkeys((t, i) for t, i in typed
+                                     if i and i not in self.labels and i not in self._label_attempted))
         if not pending:
             return
+        self._label_attempted.update(i for _, i in pending)
 
         def _worker() -> None:
-            from ..resource_cache import default_resource_cache
+            from ..resource_cache import ResourceLabelCache, default_resource_cache
 
             labels: dict[str, str] = {}
             try:
-                default_resource_cache().hydrate_ids(
-                    self.client, pending, labels
-                )
-            except OSError:
+                cache = (ResourceLabelCache(self.app_dir / "resource-cache.json")
+                         if self.app_dir else default_resource_cache())
+                cache.hydrate_ids(self.client, pending, labels)
+            except (OSError, AttributeError):
                 return
             if labels:
                 self.call_from_thread(self._apply_hydrated_labels, labels)
@@ -1262,9 +1002,9 @@ class InvestigationHost(App):
             # recursive call_after_refresh loops if a modal is still up.
             self.set_timer(0.05, self._show_front)
             return
-        # Legacy chart workbench actions → analytical Research (CS/TS/MM).
+        # Old chart-workbench resume points are mapped to the current table.
         try:
-            action = self.investigation.get_action(self.active.action)
+            action = self._route or self.investigation.get_action(self.active.action)
         except InvestigationError:
             action = None
         if action is not None and action.type == "query":
@@ -1335,6 +1075,9 @@ class InvestigationHost(App):
     ) -> None:
         name = label or resource_id
         if resource_type == "taxonomy":
+            if self._session_runtime:
+                self._open_universal_search(resource="metric")
+                return
             self.workspace.taxonomy = resource_id
             self.remember_label(resource_id, name)
             self.persist_active_workspace()
@@ -1374,8 +1117,8 @@ class InvestigationHost(App):
 
     def _make_action_screen(self) -> Screen:
         assert self.investigation is not None and self.active is not None
-        action = self.investigation.get_action(self.active.action)
-        ws = self.investigation.get_workspace(self.active.workspace)
+        action = self._route or self.investigation.get_action(self.active.action)
+        ws = self.workspace
         try:
             spec = get_action(action.type)
         except KeyError as exc:
@@ -1406,7 +1149,13 @@ class InvestigationHost(App):
         args: Optional[dict] = None,
         description: Optional[str] = None,
     ) -> None:
-        """Persist a child View under the active action and activate it."""
+        """Open a child route; only legacy/tutorial contexts persist a tree."""
+        if self._session_runtime:
+            self._route_back.append(self._route)
+            self._route = Action(id=-1, type=action_type, args=args or {},
+                                 context=context, description=description)
+            self._show_front()
+            return
         if self._invalid or not self.investigation or not self.active:
             self.notify("No investigation loaded", severity="error")
             return
@@ -1454,6 +1203,7 @@ class InvestigationHost(App):
         """Build ActiveContext, always stamping the current project id."""
         assert self.active is not None
         return ActiveContext(
+            session=self.active.session,
             investigation=(
                 investigation
                 if investigation is not None
@@ -1474,6 +1224,9 @@ class InvestigationHost(App):
                 action=ctx.action,
                 project=self.project_id,
             )
+        if self._session_runtime:
+            self.active = ctx
+            return
         self._suppress_poll = True
         try:
             save_active(ctx, app_dir=self.app_dir)
@@ -1567,6 +1320,8 @@ class InvestigationHost(App):
         self._cycle_investigation(-1)
 
     def _persist_workspace_if_dirty(self) -> None:
+        if self._session_snapshot is not None:
+            return
         if self._invalid or not self.investigation or not self.active:
             return
         try:
@@ -1589,6 +1344,14 @@ class InvestigationHost(App):
 
     def _poll_files(self) -> None:
         if self._suppress_poll:
+            return
+        if self._session_runtime:
+            try:
+                mtime = self._inv_file().stat().st_mtime_ns
+            except OSError:
+                return
+            if mtime != self._inv_mtime:
+                self.resync_from_disk()
             return
         self._persist_workspace_if_dirty()
 
@@ -1893,6 +1656,10 @@ class InvestigationHost(App):
         self.notify(f"Workspace {label}", timeout=2)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if self._session_runtime and action in {"next_sibling", "prev_sibling", "child_action", "parent_action",
+                                                "next_investigation", "prev_investigation", "delete_action",
+                                                "nav_back", "nav_forward"}:
+            return False
         if action in {
             "go_home",
             "universal_search",
@@ -1955,6 +1722,24 @@ class InvestigationHost(App):
             return
         self._nav_dest = None
         self._nav_return = None
+        self._route = None
+        self._route_back.clear()
+        if self._session_runtime:
+            from .research_overview import ResearchOverview
+
+            self.shell_tabs.major = "research"
+            self.shell_tabs.ensure_research_overview()
+            self.shell_tabs.select_minor("research-overview")
+            self._pop_transient_overlays()
+            while len(self.screen_stack) > 2:
+                self.pop_screen()
+            overview = ResearchOverview()
+            if len(self.screen_stack) <= 1:
+                self.push_screen(overview)
+            else:
+                self.switch_screen(overview)
+            self.call_later(self.refresh_shell_chrome)
+            return
         while len(self.screen_stack) > 2:
             self.pop_screen()
         if self.active.action == ROOT_ACTION_ID:
@@ -2051,144 +1836,6 @@ class InvestigationHost(App):
         self._reload_everything(force_screen=True)
         self.notify(f"Removed tab {inv_id}")
 
-    def _preferred_query_id(self) -> int | None:
-        if not self.investigation or not self.investigation.queries:
-            return None
-        # Prefer the single draft, else newest saved.
-        draft = self._find_draft_query()
-        if draft is not None:
-            return draft.id
-        queries = sorted(
-            self.investigation.queries.values(),
-            key=lambda q: -q.id,
-        )
-        return queries[0].id if queries else None
-
-    def _find_draft_query(self):
-        """Return the investigation's sole draft (``in_report=False``), if any."""
-        if not self.investigation:
-            return None
-        drafts = [
-            q for q in self.investigation.queries.values() if not q.in_report
-        ]
-        if not drafts:
-            return None
-        drafts.sort(key=lambda q: q.id)
-        return drafts[-1]
-
-    def _consolidate_drafts(self) -> None:
-        """Enforce at most one draft — keep newest; save or drop the rest."""
-        if not self.investigation:
-            return
-        drafts = sorted(
-            (q for q in self.investigation.queries.values() if not q.in_report),
-            key=lambda q: q.id,
-        )
-        if len(drafts) <= 1:
-            return
-        keep = drafts[-1]
-        for orphan in drafts[:-1]:
-            if orphan.is_empty():
-                try:
-                    remove_query(
-                        self.investigation,
-                        orphan.id,
-                        app_dir=self.app_dir,
-                        persist=False,
-                    )
-                except Exception:  # noqa: BLE001
-                    orphan.in_report = True
-            else:
-                # Salvage content rather than delete research.
-                orphan.in_report = True
-        persist_investigation(self.investigation, app_dir=self.app_dir)
-        _ = keep
-
-    def ensure_draft_query(
-        self,
-        *,
-        reset: bool = False,
-        name: Optional[str] = None,
-        metric: Optional[list[str]] = None,
-        entity: Optional[list[str]] = None,
-        series: Optional[list[str]] = None,
-        frequency: Optional[str] = None,
-        head: Optional[int] = None,
-        tail: Optional[int] = None,
-        from_workspace: bool = False,
-    ):
-        """Return the single draft query, creating or replacing contents as needed."""
-        if not self.investigation:
-            raise InvestigationError("No investigation loaded")
-        self._consolidate_drafts()
-        draft = self._find_draft_query()
-        if draft is None:
-            draft = add_query(
-                self.investigation,
-                name=name,
-                metric=metric,
-                entity=entity,
-                series=series,
-                frequency=frequency,
-                head=head,
-                tail=tail,
-                from_workspace=from_workspace,
-                app_dir=self.app_dir,
-                persist=False,
-            )
-            draft.in_report = False
-            persist_investigation(self.investigation, app_dir=self.app_dir)
-            return draft
-
-        replace = reset or from_workspace or any(
-            x is not None for x in (metric, entity, series, name, frequency, head, tail)
-        )
-        if not replace:
-            return draft
-
-        if from_workspace:
-            ws = self.workspace
-            draft.metric = list(ws.metric)
-            draft.entity = list(ws.entity)
-            draft.series = list(ws.series)
-            draft.frequency = ws.frequency
-            draft.head = ws.head
-            draft.tail = ws.tail
-            draft.name = name
-        elif reset and metric is None and entity is None and series is None:
-            # Fresh empty draft slot (e.g. after save).
-            draft.name = None
-            draft.metric = []
-            draft.entity = []
-            draft.series = []
-            draft.frequency = None
-            draft.head = None
-            draft.tail = None
-        else:
-            if metric is not None:
-                draft.metric = list(metric)
-            if entity is not None:
-                draft.entity = list(entity)
-            if series is not None:
-                draft.series = list(series)
-            elif reset:
-                draft.series = []
-            if frequency is not None:
-                draft.frequency = frequency
-            if head is not None:
-                draft.head = head
-            elif reset:
-                draft.head = None
-            if tail is not None:
-                draft.tail = tail
-            elif reset:
-                draft.tail = None
-            if name is not None:
-                draft.name = name
-        draft.in_report = False
-        persist_investigation(self.investigation, app_dir=self.app_dir)
-        return draft
-
     def refresh_shell_chrome(self, screen: Screen | None = None) -> None:
         """Push project/tabs/sidebar state into the front BaseScreen shell."""
         from ..actions.screen import BaseScreen
@@ -2209,18 +1856,8 @@ class InvestigationHost(App):
             title = self.investigation.title or self.investigation.id
         if self.project and self.project_id:
             title = self.project.title or self.project_id
-        # Prefer session title when active pointer names a session.
-        if self.active and getattr(self.active, "session", None):
-            try:
-                from .session_store import try_load_session
-
-                session = try_load_session(
-                    self.active.session, app_dir=self.app_dir
-                )
-                if session is not None:
-                    title = session.title or session.id
-            except Exception:  # noqa: BLE001
-                pass
+        if self._session_snapshot:
+            title = self._session_snapshot.title or self._session_snapshot.id
         header.set_project(title)
 
         try:
@@ -2246,12 +1883,6 @@ class InvestigationHost(App):
         queries = []
         active_qid = None
         if show_queries and self.investigation:
-            self._consolidate_drafts()
-            if self._find_draft_query() is None:
-                try:
-                    self.ensure_draft_query()
-                except Exception:  # noqa: BLE001
-                    pass
             labels = self.labels
 
             def _rows(ids: list[str]) -> list[tuple[str, str]]:
@@ -2289,7 +1920,7 @@ class InvestigationHost(App):
                     }
                 )
             try:
-                action = self.investigation.get_action(self.active.action)
+                action = self._route or self.investigation.get_action(self.active.action)
                 if action.type in {"query", "table"}:
                     active_qid = action.args.get("query_id")
             except Exception:  # noqa: BLE001
@@ -2304,15 +1935,9 @@ class InvestigationHost(App):
                         active_qid = qid
             if missing_typed:
                 self._hydrate_missing_labels(missing_typed)
-        overview_active = bool(
-            show_queries
-            and self.active
-            and self.active.action == ROOT_ACTION_ID
-        )
         sidebar.refresh_queries(
             queries,
             active_query_id=active_qid if show_queries else None,
-            overview_active=overview_active,
         )
 
     def action_universal_search(self) -> None:
@@ -2326,87 +1951,46 @@ class InvestigationHost(App):
             return
         self._open_universal_search(context="global")
 
-    def _open_universal_search(
-        self,
-        *,
-        context: str = "global",
-        resource: str = "all",
-    ) -> None:
+    def _open_universal_search(self, *, context: str = "global", resource: str = "all") -> None:
         from .universal_search import UniversalSearchModal
 
-        def _done(result: object | None) -> None:
-            if not result:
+        def done(result):
+            if not isinstance(result, dict) or not result.get("id"):
                 return
-            if isinstance(result, dict):
-                action = result.get("action")
-                if action == "inspect":
-                    self.open_resource_view(
-                        str(result.get("type")),
-                        str(result.get("id")),
-                        label=result.get("label"),
-                    )
-                elif action == "collect":
-                    self._collect_resource(
-                        str(result.get("type")), str(result.get("id"))
-                    )
-                elif action == "add_to_query":
-                    rid = str(result.get("id"))
-                    label = result.get("label")
-                    if label:
-                        self.remember_label(rid, str(label))
-                    self._add_resource_to_active_query(
-                        str(result.get("type")), rid
-                    )
+            kind, rid = result.get("type"), result["id"]
+            label = str(result.get("label") or rid)
+            self.remember_label(rid, label)
+            action = result.get("action")
+            if action == "inspect":
+                if context == "data" and kind in {"entity", "metric", "release", "series"}:
+                    self._open_data_resource(kind, rid, label)
+                else:
+                    self.open_resource_view(kind, rid, label=label)
+            elif action in {"collect", "add_to_query"}:
+                if context == "new_query":
+                    self._create_query_with_resource(kind, rid)
+                else:
+                    self._collect_resource(kind, rid)
 
-        selected_entities: list[str] = []
-        selected_metrics: list[str] = []
-        if self.investigation is not None and self.active is not None:
-            try:
-                action = self.investigation.get_action(self.active.action)
-                if action.type == "query":
-                    qid = action.args.get("query_id")
-                    if qid is not None:
-                        aq = self.investigation.get_query(int(qid))
-                        selected_entities = list(aq.entity)
-                        selected_metrics = list(aq.metric)
-            except Exception:  # noqa: BLE001
-                pass
+        query = self.analytical_query_for_table(self._active_query_id())
+        self.push_screen(UniversalSearchModal(
+            self.client, context=context, resource=resource, app_dir=self.app_dir,
+            project_id=self.project_id,
+            investigation_id=self.active.investigation if self.active else None,
+            selected_entities=list(query.entity) if query else [],
+            selected_metrics=list(query.metric) if query else [],
+        ), done)
 
-        self.push_screen(
-            UniversalSearchModal(
-                self.client,
-                context=context,
-                resource=resource,
-                app_dir=self.app_dir,
-                project_id=self.project_id,
-                investigation_id=(
-                    self.active.investigation if self.active else None
-                ),
-                selected_entities=selected_entities,
-                selected_metrics=selected_metrics,
-            ),
-            _done,
-        )
-
-    def _active_or_draft_query_id(self) -> int | None:
-        """Prefer the Research table / query on screen, else the draft."""
-        if not self.investigation or not self.active:
-            return None
-        try:
-            action = self.investigation.get_action(self.active.action)
-        except InvestigationError:
-            action = None
-        if action is not None and action.type in {"query", "table"}:
-            qid = action.args.get("query_id")
-            if qid is not None:
-                return int(qid)
-        tab = self.shell_tabs.get(self.shell_tabs.active_id("research") or "")
-        if tab is not None and tab.kind == "table":
-            qid = tab.payload.get("query_id")
-            if qid is not None:
-                return int(qid)
-        draft = self._find_draft_query()
-        return draft.id if draft is not None else None
+    def _active_query_id(self) -> int | None:
+        if self.shell_tabs.major == "research":
+            tab = self.shell_tabs.get(self.shell_tabs.active_id() or "")
+            if tab and tab.kind == "table":
+                return tab.payload.get("query_id")
+        if not self._session_runtime and self.investigation and self.active:
+            action = self.investigation.actions.get(self.active.action)
+            if action and action.type in {"query", "table"}:
+                return action.args.get("query_id")
+        return None
 
     def _query_rows_for_picker(self) -> list[dict]:
         """Lightweight query list for the Data collect drawer."""
@@ -2429,32 +2013,14 @@ class InvestigationHost(App):
         return rows
 
     def _collect_resource(self, resource_type: str, resource_id: str) -> None:
-        """Add into a query. On Data, ask which query; on Research, use active."""
         if resource_type not in {"metric", "entity", "series"}:
             self.notify(f"Cannot collect {resource_type}", severity="warning")
             return
-        if not self.investigation:
-            self.notify("No investigation loaded", severity="error")
-            return
-        if self.shell_tabs.major == "data":
+        query_id = self._active_query_id()
+        if query_id is None:
             self._collect_resource_pick_query(resource_type, resource_id)
-            return
-        try:
-            qid = self._active_or_draft_query_id()
-            if qid is None:
-                kwargs: dict = {"reset": True}
-                kwargs[resource_type] = [resource_id]
-                query = self.ensure_draft_query(**kwargs)
-                self.notify(
-                    f"Collected {resource_id} onto draft query {query.id}"
-                )
-                self.refresh_shell_chrome()
-                return
-            self._patch_query_membership(
-                int(qid), resource_type, resource_id, remove=False
-            )
-        except Exception as exc:  # noqa: BLE001
-            self.notify(str(exc), severity="error")
+        else:
+            self._patch_query_membership(query_id, resource_type, resource_id, remove=False)
 
     def _collect_resource_pick_query(
         self, resource_type: str, resource_id: str
@@ -2488,48 +2054,15 @@ class InvestigationHost(App):
             _done,
         )
 
-    def _create_query_with_resource(
-        self, resource_type: str, resource_id: str
-    ) -> None:
-        """Mint a saved query seeded with one collected resource (Data → New)."""
-        if not self.investigation:
-            self.notify("No investigation loaded", severity="error")
+    def _create_query_with_resource(self, resource_type: str, resource_id: str) -> None:
+        if resource_type not in {"metric", "entity", "series"}:
+            self.notify(f"Cannot use {resource_type} in a query", severity="warning")
             return
-        try:
-            from .naming import suggest_query_name
-            from .session_store import save_session
-
-            metric_ids = [resource_id] if resource_type == "metric" else []
-            entity_ids = [resource_id] if resource_type == "entity" else []
-            series_ids = [resource_id] if resource_type == "series" else []
-            existing = [q.name or "" for q in self.investigation.queries.values()]
-            auto_name = suggest_query_name(
-                metric_ids,
-                entity_ids,
-                labels=self.labels,
-                existing_names=existing,
-            )
-            query = add_query(
-                self.investigation,
-                name=auto_name,
-                metric=metric_ids,
-                entity=entity_ids,
-                series=series_ids,
-                app_dir=self.app_dir,
-                persist=True,
-            )
-            query.in_report = True
-            persist_investigation(self.investigation, app_dir=self.app_dir)
-            session = self._load_active_session()
-            if session is not None:
-                session.apply_investigation(self.investigation)
-                save_session(session, app_dir=self.app_dir)
-            self.refresh_shell_chrome()
-            self.notify(
-                f"Created query “{auto_name or query.id}” with {resource_id}"
-            )
-        except Exception as exc:  # noqa: BLE001
-            self.notify(str(exc), severity="error")
+        result = self._submit_session_edit("query.add", {
+            "name": self.labels.get(resource_id, resource_id), resource_type: [resource_id],
+        })
+        if result:
+            self.open_query_view(result["query_id"])
 
     def query_compose_add_resource(self, kind: str, query_id: int) -> None:
         """Sidebar ``+ Add`` under a query — open scoped ResourcePicker."""
@@ -2603,83 +2136,29 @@ class InvestigationHost(App):
             int(query_id), kind, resource_id, remove=True
         )
 
-    def _patch_query_membership(
-        self,
-        query_id: int,
-        kind: str,
-        resource_id: str,
-        *,
-        remove: bool,
-    ) -> None:
-        if not self.investigation:
-            self.notify("No investigation loaded", severity="error")
+    def _patch_query_membership(self, query_id: int, kind: str, resource_id: str, *, remove: bool) -> None:
+        if kind not in {"metric", "entity", "series"}:
+            self.notify(f"Cannot change {kind}", severity="warning")
             return
-        try:
-            from ..ops.query_ops import patch_query_op
+        field = f"{'remove' if remove else 'add'}_{kind}"
+        if self._session_runtime:
+            if self._submit_session_edit("query.patch", {"query_id": query_id, field: [resource_id]}):
+                reload_table = getattr(self.screen, "action_load", None)
+                if self._active_query_id() == query_id and callable(reload_table):
+                    reload_table()
+            return
+        from ..ops.query_ops import patch_query_op
 
-            kwargs: dict = {
-                "investigation": (
-                    self.active.investigation if self.active else None
-                ),
-                "app_dir": self.app_dir,
-            }
-            key = {
-                "metric": "remove_metric" if remove else "add_metric",
-                "entity": "remove_entity" if remove else "add_entity",
-                "series": "remove_series" if remove else "add_series",
-            }.get(kind)
-            if key is None:
-                self.notify(f"Cannot change {kind}", severity="warning")
-                return
-            kwargs[key] = [resource_id]
-            result = patch_query_op(int(query_id), **kwargs)
+        try:
+            result = patch_query_op(query_id, investigation=self.active.investigation if self.active else None,
+                                    app_dir=self.app_dir, **{field: [resource_id]})
             if result.status == "error":
-                self.notify(result.error or "Update failed", severity="error")
-                return
-            self._reload_everything(force_screen=False)
-            self.refresh_shell_chrome()
-            verb = "Removed" if remove else "Added"
-            self.notify(f"{verb} {resource_id} on query {query_id}")
-        except Exception as exc:  # noqa: BLE001
+                raise InvestigationError(result.error or "Update failed")
+            self.resync_from_disk()
+        except (ValueError, InvestigationError, OSError) as exc:
             self.notify(str(exc), severity="error")
 
-    def _add_resource_to_active_query(
-        self, resource_type: str, resource_id: str
-    ) -> None:
-        """Append a resource onto a query.
-
-        On Data, open the query-pick drawer (same as space-collect). On Research,
-        use the active/draft query and open its analytical table.
-        """
-        if not self.investigation or not self.active:
-            self.notify("No investigation loaded", severity="error")
-            return
-        if resource_type not in {"metric", "entity", "series"}:
-            self.notify(
-                f"Cannot add {resource_type} to query", severity="warning"
-            )
-            return
-        if self.shell_tabs.major == "data":
-            self._collect_resource_pick_query(resource_type, resource_id)
-            return
-        qid = self._active_or_draft_query_id()
-        if qid is None:
-            kwargs: dict = {"reset": True}
-            kwargs[resource_type] = [resource_id]
-            try:
-                query = self.ensure_draft_query(**kwargs)
-            except InvestigationError as exc:
-                self.notify(str(exc), severity="error")
-                return
-            self.open_query_view(query.id)
-            self.refresh_shell_chrome()
-            return
-        self._patch_query_membership(
-            int(qid), resource_type, resource_id, remove=False
-        )
-        self.open_query_view(int(qid))
-
-    def action_new_draft_query(self) -> None:
+    def action_new_query(self) -> None:
         """Open search to seed a draft query (workspace bag no longer used)."""
         if self._invalid or not self.investigation:
             self.notify("No investigation loaded", severity="error")
@@ -2688,79 +2167,11 @@ class InvestigationHost(App):
         self._open_universal_search(context="new_query", resource="all")
 
     def action_save_active_query(self) -> None:
-        """Promote the active query to saved (``s``); mint a fresh empty draft."""
-        if not self.investigation or not self.active:
-            return
-        try:
-            action = self.investigation.get_action(self.active.action)
-        except InvestigationError:
-            self.notify("No active query", severity="warning")
-            return
-        if action.type not in {"query", "table"}:
-            self.notify("Open a query to save it", severity="warning")
-            return
-        qid = action.args.get("query_id")
-        if qid is None:
-            qid = self._active_or_draft_query_id()
-        if qid is None:
-            return
-        query = self.investigation.get_query(int(qid))
-        if query.is_empty():
-            self.notify("Nothing to save — draft is empty", severity="warning")
-            return
-        try:
-            from ..ops.curation import promote_query
-            from ..ops.query_ops import patch_query_op
-
-            if not query.name:
-                from .naming import suggest_query_name
-
-                suggested = suggest_query_name(
-                    query.metric, query.entity, labels=self.labels
-                )
-                if suggested:
-                    patch_query_op(
-                        int(qid),
-                        name=suggested,
-                        project=self.project_id,
-                        investigation=self.active.investigation,
-                        app_dir=self.app_dir,
-                    )
-            promote_query(
-                int(qid),
-                project=self.project_id,
-                investigation=self.active.investigation,
-                app_dir=self.app_dir,
-            )
-            self.resync_from_disk()
-        except Exception as exc:  # noqa: BLE001
-            self.notify(str(exc), severity="error")
-            return
-        # Always keep one empty draft slot after save.
-        try:
-            self.ensure_draft_query(reset=True)
-        except Exception:  # noqa: BLE001
-            pass
-        self.notify(f"Saved query {qid}")
-        self.refresh_shell_chrome()
+        self.save_current_view_as_note()
 
     def action_edit_active_query(self) -> None:
-        """Composition lives on the query screen header — open the query."""
-        if not self.investigation or not self.active:
-            return
-        try:
-            action = self.investigation.get_action(self.active.action)
-        except InvestigationError:
-            self.notify("No active query", severity="warning")
-            return
-        if action.type != "query":
-            self.notify("Open a query to compose it", severity="warning")
-            return
-        qid = action.args.get("query_id")
-        if qid is None:
-            return
-        self.open_query_view(int(qid))
-        self.notify("Edit composition in the header · E/M/S to add · r to refresh")
+        if self._active_query_id() is not None:
+            self.notify("Use the query rail to edit its metrics, entities, and series")
 
     def action_feedback_prompt(self) -> None:
         """Prompt for feedback text then queue the local outbox."""
@@ -2893,17 +2304,6 @@ class InvestigationHost(App):
         self._show_current_action(reset=True)
         return action
 
-    @staticmethod
-    def default_analytical_kind_for_query(query) -> str:
-        """Shape heuristic: MM for many metrics, else TS for one metric, else CS."""
-        metrics = list(getattr(query, "metric", None) or [])
-        entities = list(getattr(query, "entity", None) or [])
-        if len(metrics) > 1:
-            return "multi_metric"
-        if len(metrics) == 1 and entities:
-            return "time_series"
-        return "cross_section"
-
     def open_query_view(self, query_id: int) -> None:
         """Open analytical Research for a query (TS/CS/MM — not chart workbench)."""
         if not self.investigation:
@@ -2914,101 +2314,27 @@ class InvestigationHost(App):
         except InvestigationError as exc:
             self.notify(str(exc), severity="error")
             return
-        kind = self.default_analytical_kind_for_query(query)
-        self.open_research_table_tab(kind=kind, query_id=int(query_id))
+        self.open_research_table_tab(query_id=query.id)
 
-    def open_direct_query_chart(
-        self,
-        *,
-        metric_ids: list[str],
-        entity_ids: list[str],
-        name: str | None = None,
-    ) -> None:
-        """Data drill: create a named query and open Research time_series."""
-        self.open_research_from_pair(
-            metric_ids=metric_ids,
-            entity_ids=entity_ids,
-            name=name,
-        )
-
-    def open_research_from_pair(
-        self,
-        *,
-        metric_ids: list[str],
-        entity_ids: list[str],
-        name: str | None = None,
-        kind: str | None = None,
-    ) -> None:
-        """Create a named/saved query for metric×entity and open a Research table.
-
-        Default kind is ``time_series`` for one metric, ``multi_metric`` when
-        several metrics share one (or more) entities.
-        """
-        from .session_store import save_session
-
-        if self._invalid or not self.investigation:
-            self.notify("No investigation loaded", severity="error")
-            return
-        if not metric_ids or not entity_ids:
-            self.notify(
-                "Need metric and entity for a Research table",
-                severity="warning",
-            )
-            return
-        table_kind = kind or (
-            "multi_metric" if len(metric_ids) > 1 else "time_series"
-        )
-        try:
-            from .naming import suggest_query_name
-
-            existing = [
-                q.name or ""
-                for q in self.investigation.queries.values()
-            ]
-            auto_name = name or suggest_query_name(
-                metric_ids,
-                entity_ids,
-                labels=self.labels,
-                existing_names=existing,
-            )
-            # Named + saved (in_report) — not the vestigial draft bag.
-            query = add_query(
-                self.investigation,
-                name=auto_name,
-                metric=list(metric_ids),
-                entity=list(entity_ids),
-                tail=24,
-                app_dir=self.app_dir,
-                persist=True,
-            )
-            query.in_report = True
-            persist_investigation(self.investigation, app_dir=self.app_dir)
-            # Mirror into Session YAML when present.
-            session = self._load_active_session()
-            if session is not None:
-                session.apply_investigation(self.investigation)
-                save_session(session, app_dir=self.app_dir)
-            self.open_research_table_tab(
-                kind=table_kind,
-                query_id=query.id,
-            )
-            self.notify(f"Research table from {auto_name or query.id}")
-        except InvestigationError as exc:
-            self.notify(str(exc), severity="error")
-            return
-        self.refresh_shell_chrome()
+    def open_research_series(self, series_id: str, label: str | None = None) -> None:
+        result = self._submit_session_edit("query.add", {"name": label or series_id, "series": [series_id], "tail": 24})
+        if result:
+            self.open_research_table_tab(kind="time_series", query_id=result["query_id"])
 
     def query_from_workspace(self) -> None:
-        """Open the draft query analytically (workspace bag no longer staged)."""
+        """Legacy tutorial adapter; Sessions start from an explicit query."""
+        if self._session_runtime:
+            self.open_research_query_tab()
+            return
         if self._invalid or not self.investigation:
             self.notify("No investigation loaded", severity="error")
             return
         try:
-            query = self.ensure_draft_query()
+            query = add_query(self.investigation, from_workspace=True, app_dir=self.app_dir)
         except InvestigationError as exc:
             self.notify(str(exc), severity="error")
             return
-        self.notify(f"Draft query {query.id}")
+        self.notify(f"Created query {query.id}")
         self.open_query_view(query.id)
         self.refresh_shell_chrome()
 
@@ -3028,7 +2354,7 @@ class InvestigationHost(App):
             self._close_assistant_panel()
             self.call_later(self._open_command_palette)
             return
-        self.open_assistant()
+        self._open_command_palette()
 
     def _open_command_palette(self) -> None:
         if self._invalid:
@@ -3039,6 +2365,7 @@ class InvestigationHost(App):
             CommandPalette(
                 history=self._command_history,
                 investigation=self.investigation,
+                session=self._session_snapshot if self._session_runtime else None,
             ),
             self._on_command_submitted,
         )
@@ -3051,6 +2378,9 @@ class InvestigationHost(App):
             return
         if line not in self._command_history:
             self._command_history.append(line)
+        if self._session_runtime:
+            self.call_later(self._dispatch_session_palette, line)
+            return
         goto = parse_goto(line)
         if goto is not None:
             self._pending_goto = goto
@@ -3065,6 +2395,91 @@ class InvestigationHost(App):
         # the dismiss callback can wedge Textual's message pump.
         self._pending_command = parsed
         self.call_later(self._run_pending_command)
+
+    def _dispatch_session_palette(self, line: str) -> None:
+        from ..ops.session_commands import COMMANDS, parse_command
+
+        raw = line.strip().removeprefix(":").strip()
+        if raw in ("data", "research", "history"):
+            self.switch_major_tab(raw)
+            return
+        if raw in {"theme dark", "theme light"}:
+            self.theme = "nocturne-sage" if raw.endswith("dark") else "moss-paper"
+            return
+        if raw == "publish":
+            self._cmd_publish()
+            return
+        if raw == "tutorial":
+            self._open_tutorial_menu_screen(False)
+            return
+        if raw in {"tips on", "tips off"}:
+            self.set_tips(raw.endswith("on"))
+            return
+        if raw == "undo":
+            self.undo_last_session_change()
+            return
+        if raw == "save view":
+            self.save_current_view_as_note()
+            return
+        try:
+            if raw.startswith("open query "):
+                self.open_query_view(int(raw.removeprefix("open query ")))
+                return
+            if raw.startswith("open note "):
+                note_id = raw.removeprefix("open note ").strip()
+                session = self._session_snapshot
+                note = session.notes.get(note_id) if session else None
+                if note is not None and session.note_view(note) is not None:
+                    self.open_note_analytical_pin(note_id)
+                else:
+                    self._show_session_result("note.show", {"note_id": note_id})
+                return
+            parsed = parse_command(raw)
+            if not parsed:
+                raise ValueError(f"Unknown command: {raw}")
+            name, inputs = parsed
+        except ValueError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        if COMMANDS[name].writes:
+            result = self._submit_session_edit(name, inputs)
+            if result and name == "query.add":
+                self.open_query_view(result["query_id"])
+        else:
+            self._show_session_result(name, inputs)
+
+    def _show_session_result(self, name, inputs, *, actor="tui") -> None:
+        from ..ops.session_commands import execute
+
+        sid = self._session_id()
+        origin = self.screen
+
+        async def run():
+            try:
+                result = await asyncio.to_thread(
+                    execute, name, inputs, client=self.client, actor=actor,
+                    session_id=sid, app_dir=self.app_dir,
+                )
+                if result.status == "error":
+                    raise InvestigationError(result.error or "Operation failed")
+            except (ValueError, InvestigationError, OSError) as exc:
+                self.notify(str(exc), severity="error")
+                return
+            if self._session_id() != sid or self.screen is not origin:
+                return
+            if name == "history.rerun":
+                self.notify(f"Reran · {result.event_id}")
+                if self.shell_tabs.major == "history":
+                    self._show_history_screen()
+                return
+            if name == "history.inspect":
+                from .artifact_modal import ArtifactModal
+
+                self.push_screen(ArtifactModal(result.data["event"]))
+                return
+            self.push_screen(SessionResultScreen(name, result.data))
+
+        self.run_worker(run(), group="session-command", exclusive=True, exit_on_error=False)
 
     def _run_pending_command(self) -> None:
         goto = self._pending_goto
@@ -3081,11 +2496,8 @@ class InvestigationHost(App):
             self._dispatch_command(parsed)
 
     def _dispatch_command(self, parsed: ParsedCommand) -> None:
-        if parsed.name == "workspace":
-            self.notify(
-                'Workspace chrome removed — use "/" to search and Q for queries',
-                severity="information",
-            )
+        if parsed.name == "workspace" and self.coach is not None:
+            self._open_workspace_drawer()
         elif parsed.name == "search":
             self._open_search_drawer(parsed.args[0], parsed.args[1])
         elif parsed.name == "query":
@@ -3201,6 +2613,31 @@ class InvestigationHost(App):
                 "Publishing needs an API key. Run `jst login` first.",
                 severity="error",
             )
+            return
+        if self._session_runtime:
+            from ..publish import last_publication
+
+            try:
+                session = self._load_active_session()
+                snapshot = session.to_publication_investigation()
+            except InvestigationError as exc:
+                self.notify(str(exc), severity="warning")
+                return
+            if not snapshot.queries:
+                self.notify("Add a query or a Note with a query to the Investigation first", severity="warning")
+                return
+            previous = last_publication(snapshot.id, app_dir=self.app_dir)
+            if previous is None and session.migrated_from:
+                legacy_id = session.migrated_from.get("investigation")
+                if legacy_id and legacy_id != snapshot.id:
+                    previous = last_publication(legacy_id, app_dir=self.app_dir)
+
+            def confirmed(mode):
+                if mode:
+                    self.call_later(self._start_publish, snapshot, api_key, mode,
+                                    previous["id"] if previous else None, True, previous)
+
+            self.push_screen(PublishConfirmModal(snapshot, previous["url"] if previous else None), confirmed)
             return
         # Multi-tab: publish the whole project (v2 wire). No single-inv draft.
         if self.project and len(self.project.investigations) > 1:
@@ -3422,6 +2859,8 @@ class InvestigationHost(App):
         api_key: str,
         mode: str = "new",
         previous_id: Optional[str] = None,
+        session_projection: bool = False,
+        previous: Optional[dict] = None,
     ) -> None:
         from ..publish import configured_site_url
 
@@ -3450,7 +2889,7 @@ class InvestigationHost(App):
         self.publish_thread = threading.Thread(
             target=self._publish_in_thread,
             args=(
-                snapshot, api_key, site_url, mode, previous_id, loop, context
+                snapshot, api_key, site_url, mode, previous_id, loop, context, session_projection, previous
             ),
             name="jst-publish",
             daemon=True,
@@ -3466,6 +2905,8 @@ class InvestigationHost(App):
         previous_id: Optional[str] = None,
         loop: Optional[asyncio.AbstractEventLoop] = None,
         context: Optional[contextvars.Context] = None,
+        session_projection: bool = False,
+        previous: Optional[dict] = None,
     ) -> None:
         from ..publish import (
             PublishError,
@@ -3479,9 +2920,17 @@ class InvestigationHost(App):
         url: Optional[str] = None
         error: Optional[str] = None
         try:
+            flags = {"include_workspace": False, "include_actions": False} if session_projection else {}
             if mode == "update" and previous_id is not None:
+                if session_projection and previous:
+                    from ..publish_sync import pull_for_publish
+
+                    pulled = pull_for_publish(inv, previous)
+                    if pulled.conflicts:
+                        raise PublishError("Web and local text both changed. Reconcile the text or publish a new link.")
+                    inv = pulled.investigation
                 result = update_publication(
-                    inv, previous_id, api_key=api_key, site_url=site_url
+                    inv, previous_id, api_key=api_key, site_url=site_url, **flags
                 )
                 url = result["url"]
                 record_publication(
@@ -3489,7 +2938,7 @@ class InvestigationHost(App):
                 )
             else:
                 result = publish_investigation(
-                    inv, api_key=api_key, site_url=site_url
+                    inv, api_key=api_key, site_url=site_url, **flags
                 )
                 url = result["url"]
                 record_publication(
@@ -3679,6 +3128,13 @@ class InvestigationHost(App):
     def _apply_rename(
         self, *, title: Optional[str], notes: Optional[str]
     ) -> None:
+        if self._session_runtime:
+            request = {"title": title} if title is not None else {}
+            if notes is not None:
+                request["description"] = notes
+            if request:
+                self._submit_session_edit("session.rename", request)
+            return
         if not self.investigation:
             return
         self._suppress_poll = True
@@ -3828,6 +3284,9 @@ class InvestigationHost(App):
     ) -> None:
         if result is None or not self.investigation or not self.active:
             return
+        if self._session_runtime:
+            self._submit_session_edit("query.patch", {"query_id": query_id, "name": result})
+            return
         self._suppress_poll = True
         try:
             try:
@@ -3958,29 +3417,20 @@ class InvestigationHost(App):
         self.open_assistant()
 
     def switch_major_tab(self, major: str) -> None:
-        """Switch Data / Research / History and show the matching surface."""
-        from .shell import MajorTab
-
         if major not in ("data", "research", "history"):
             return
-        typed: MajorTab = major  # type: ignore[assignment]
-        self.shell_tabs.major = typed
-        if typed == "data":
-            self.shell_tabs.ensure_data_hub()
-            self._activate_minor_tab(self.shell_tabs.active_id("data"))
-        elif typed == "research":
-            try:
-                self.ensure_draft_query()
-            except InvestigationError:
-                pass
-            self.shell_tabs.ensure_research_overview()
-            self._sync_research_minors_from_actions()
-            self._sync_research_analytical_tabs()
-            self._sync_research_note_tabs()
-            self._prefer_research_analytical_landing()
-            self._activate_minor_tab(self.shell_tabs.active_id("research"))
-        else:
+        self.shell_tabs.major = major
+        if major == "history":
+            self._route = None
+            self._route_back.clear()
             self._show_history_screen()
+        else:
+            if major == "data":
+                self.shell_tabs.ensure_data_hub()
+            else:
+                self.shell_tabs.ensure_research_overview()
+                self._sync_research_note_tabs()
+            self._activate_minor_tab(self.shell_tabs.active_id(major))
         self.refresh_shell_chrome()
 
     def select_minor_tab_digit(self, digit: int) -> bool:
@@ -4030,193 +3480,86 @@ class InvestigationHost(App):
         self.select_minor_tab(nxt)
 
     def action_new_minor_tab(self) -> None:
-        """N / + — Data inspect picker, or Research Table/Query/Note picker."""
-        if self.shell_tabs.major == "history":
-            self.notify("History has no minor tabs", severity="information")
-            return
         if self.shell_tabs.major == "data":
             self.open_data_new_tab()
-            return
-        from .research_new_tab import ResearchNewTabModal
-
-        def _done(kind: object | None) -> None:
-            if kind == "table":
-                self.open_research_analytical_flow()
-            elif kind == "note":
-                self.create_session_note()
-
-        self.push_screen(ResearchNewTabModal(), _done)
-
-    def open_research_analytical_flow(self) -> None:
-        """Kind picker → named query picker → open analytical config tab."""
-        from .research_new_tab import AnalyticalKindModal
-
-        def _kind_done(kind: object | None) -> None:
-            if kind not in {
-                "cross_section",
-                "time_series",
-                "multi_metric",
-            }:
-                return
-            self._pick_query_for_analytical(str(kind))
-
-        self.push_screen(AnalyticalKindModal(), _kind_done)
-
-    def _pick_query_for_analytical(self, kind: str) -> None:
-        from .research_new_tab import QueryPickModal
-
-        session = self._load_active_session()
-        queries: list[tuple[int, str, str]] = []
-        source = None
-        if session is not None:
-            source = session.queries
-        elif self.investigation is not None:
-            source = self.investigation.queries
-        if source:
-            for qid in sorted(source):
-                q = source[qid]
-                name = q.name or f"Query {qid}"
-                bits = []
-                if q.metric:
-                    bits.append(f"{len(q.metric)} met")
-                if q.entity:
-                    bits.append(f"{len(q.entity)} ent")
-                if q.series:
-                    bits.append(f"{len(q.series)} ser")
-                summary = " · ".join(bits) if bits else "(empty — add resources)"
-                queries.append((qid, name, summary))
-
-        labels = {
-            "cross_section": "cross-section",
-            "time_series": "time series",
-            "multi_metric": "multi-metric",
-        }
-        kind_label = labels.get(kind, kind)
-
-        def _query_done(query_id: object | None) -> None:
-            if query_id is None:
-                return
-            try:
-                self.open_research_table_tab(
-                    kind=kind, query_id=int(query_id)
-                )
-            except Exception as exc:  # noqa: BLE001
-                self.notify(str(exc), severity="error")
-
-        self.push_screen(
-            QueryPickModal(queries, kind_label=kind_label),
-            _query_done,
-        )
+        elif self.shell_tabs.major == "research":
+            self.action_new_query()
 
     def open_research_table_tab(
-        self,
-        *,
-        kind: str = "cross_section",
-        query_id: int | None = None,
-        config_id: str | None = None,
+        self, *, kind: str | None = None, query_id: int | None = None,
+        config_id: str | None = None, config=None, note_id: str | None = None,
     ) -> None:
-        """Open an analytical table minor tab bound to a named query."""
-        from .model import InvestigationError
-        from .session_store import save_session
+        from ..ops.session_commands import table_config
         from .shell import MinorTab
 
+        query = self.analytical_query_for_table(query_id)
+        if query is None:
+            self.notify("Choose a query in Research first", severity="warning")
+            return
         self.shell_tabs.major = "research"
+        tab_id = f"note:{note_id}" if note_id else f"table:q:{query_id}"
+        tab = self.shell_tabs.get(tab_id, major="research")
+        if config is None:
+            config = self.analytical_config_for_table(config_id)
+        if config is None and tab:
+            config = tab.payload.get("config")
+        if config is None:
+            config = table_config(query, kind=kind)
+        elif kind and kind != config.kind:
+            from dataclasses import replace
+
+            config = replace(config, kind=kind, value_column=None,
+                             metric=[] if kind == "time_series" and len(config.metric) > 1 else config.metric,
+                             entity=[] if kind == "multi_metric" and len(config.entity) > 1 else config.entity)
+        title = query.name or f"Query {query_id}"
         session = self._load_active_session()
-        if session is None:
-            self.notify("No Session loaded", severity="error")
-            return
-        # Keep Session queries aligned with the live investigation bag.
-        if self.investigation is not None:
-            try:
-                session.apply_investigation(self.investigation)
-            except Exception:  # noqa: BLE001
-                pass
-        if query_id is None:
-            if not session.queries:
-                self.notify(
-                    "Create a named query and add metrics/entities first",
-                    severity="warning",
-                )
-                return
-            query_id = min(session.queries)
-        try:
-            cfg = session.ensure_analytical_config(
-                kind=kind,
-                query_id=query_id,
-                config_id=config_id,
-                sort_by="value",
-            )
-        except InvestigationError as exc:
-            self.notify(str(exc), severity="error")
-            return
-        save_session(session, app_dir=self.app_dir)
-        query = session.queries.get(query_id)
-        label = cfg.display_label(query)
-        # One Research minor tab per query; kind switches update payload in place.
-        tab_id = f"table:q:{query_id}"
-        tab = MinorTab(
-            id=tab_id,
-            label=label,
-            kind="table",
-            payload={
-                "config_id": cfg.id,
-                "query_id": query_id,
-                "kind": kind,
-            },
+        if session and note_id and note_id in session.notes:
+            title = session.notes[note_id].title or f"{title} · saved view"
+        payload = {"query_id": query_id, "config": config, "note_id": note_id}
+        stored = self.shell_tabs.add_minor(
+            MinorTab(tab_id, title, "table", payload=payload), major="research", activate=True,
         )
-        try:
-            stored = self.shell_tabs.add_minor(
-                tab, major="research", activate=True
-            )
-        except ValueError:
-            self.shell_tabs.select_minor(tab_id, major="research")
-            stored = self.shell_tabs.get(tab_id, major="research")
-        if stored is not None:
-            stored.label = label
-            stored.payload = {
-                "config_id": cfg.id,
-                "query_id": query_id,
-                "kind": kind,
-            }
-        self.open_child_view(
-            "table",
-            args={
-                "sort_by": "value",
-                "config_id": cfg.id,
-                "kind": kind,
-                "query_id": query_id,
-            },
-            description=label,
-        )
+        stored.label = title
+        stored.payload = payload
+        self._activate_minor_tab(tab_id)
         self.refresh_shell_chrome()
 
+    def remember_research_table_config(self, config) -> None:
+        tab = self.shell_tabs.get(self.shell_tabs.active_id() or "")
+        if tab and tab.kind == "table" and tab.payload.get("query_id") == config.query_id:
+            tab.payload["config"] = config
+
+    def evaluate_research_table(self, config, *, should_cancel=None):
+        # Called by the Table worker; do not touch Textual widgets here.
+        from ..ops.session_commands import execute
+
+        result = execute(
+            "table.evaluate", {"query_id": config.query_id, "view": config.to_dict()},
+            session_id=self._session_id(), client=self.client, actor="tui", app_dir=self.app_dir,
+            should_cancel=should_cancel,
+        )
+        if result.status == "error":
+            raise InvestigationError(result.error or "Could not evaluate table")
+        return result.data
+
+    def save_current_view_as_note(self, config=None, *, actor="tui"):
+        tab = self.shell_tabs.get(self.shell_tabs.active_id() or "")
+        if config is None and tab and tab.kind == "table":
+            config = tab.payload.get("config")
+        if config is None:
+            self.notify("Open a Research table to save its view", severity="warning")
+            return None
+        return self._submit_session_edit("note.add", {"view": config.to_dict()}, actor=actor)
+
     def switch_research_table_kind(
-        self,
-        kind: str,
-        *,
-        query_id: int | None = None,
-        config_id: str | None = None,
+        self, kind: str, *, query_id: int | None = None, config_id: str | None = None,
     ) -> None:
-        """In-pane TS/CS/MM switch — reuse one minor tab per query."""
-        if kind not in {"cross_section", "time_series", "multi_metric"}:
-            self.notify(f"Unknown analytical kind {kind}", severity="warning")
-            return
-        qid = query_id
-        if qid is None and config_id:
-            session = self._load_active_session()
-            cfg = (
-                session.analytical_configs.get(config_id)
-                if session is not None
-                else None
-            )
-            if cfg is not None:
-                qid = cfg.query_id
-        if qid is None:
-            qid = self._active_or_draft_query_id()
-        if qid is None:
-            self.notify("No query bound for kind switch", severity="warning")
-            return
-        self.open_research_table_tab(kind=kind, query_id=int(qid))
+        tab = self.shell_tabs.get(self.shell_tabs.active_id() or "")
+        note_id = tab.payload.get("note_id") if tab and tab.kind == "table" else None
+        self.open_research_table_tab(
+            kind=kind, query_id=query_id or self._active_query_id(),
+            config_id=config_id, note_id=note_id,
+        )
 
     def analytical_config_for_table(self, config_id: str | None):
         """Return Session AnalyticalConfig for the Research table (or None)."""
@@ -4237,13 +3580,12 @@ class InvestigationHost(App):
         return None
 
     def open_research_query_tab(self) -> None:
-        """Deprecated: chart workbench removed from Research — open analytical."""
-        try:
-            draft = self.ensure_draft_query()
-        except Exception as exc:  # noqa: BLE001
-            self.notify(str(exc), severity="error")
-            return
-        self.open_query_view(draft.id)
+        if self.investigation and self.investigation.queries:
+            self.switch_major_tab("research")
+            self.action_go_home()
+            self.notify("Choose a query from the Research rail")
+        else:
+            self.action_new_query()
 
     def open_data_new_tab(self, *, kind: str | None = None) -> None:
         """Open Data resource search via universal ``/`` search.
@@ -4254,67 +3596,7 @@ class InvestigationHost(App):
         self._open_universal_search_for_data(resource=resource)
 
     def _open_universal_search_for_data(self, *, resource: str = "all") -> None:
-        from .universal_search import UniversalSearchModal
-
-        def _done(result: object | None) -> None:
-            if not result or not isinstance(result, dict):
-                return
-            action = result.get("action")
-            if action == "inspect":
-                rtype = str(result.get("type") or "")
-                rid = str(result.get("id") or "")
-                label = result.get("label")
-                if rtype in {"entity", "metric", "release"} and rid:
-                    self._open_data_resource(
-                        rtype, rid, str(label or rid)
-                    )
-                    return
-                # Fallback for series/taxonomy etc.
-                self.open_resource_view(
-                    rtype, rid, label=label if isinstance(label, str) else None
-                )
-            elif action == "collect":
-                self._collect_resource(
-                    str(result.get("type")), str(result.get("id"))
-                )
-            elif action == "add_to_query":
-                rid = str(result.get("id"))
-                label = result.get("label")
-                if label:
-                    self.remember_label(rid, str(label))
-                self._add_resource_to_active_query(
-                    str(result.get("type")), rid
-                )
-
-        selected_entities: list[str] = []
-        selected_metrics: list[str] = []
-        if self.investigation is not None and self.active is not None:
-            try:
-                action = self.investigation.get_action(self.active.action)
-                if action.type == "query":
-                    qid = action.args.get("query_id")
-                    if qid is not None:
-                        aq = self.investigation.get_query(int(qid))
-                        selected_entities = list(aq.entity)
-                        selected_metrics = list(aq.metric)
-            except Exception:  # noqa: BLE001
-                pass
-
-        self.push_screen(
-            UniversalSearchModal(
-                self.client,
-                context="data",
-                resource=resource,
-                app_dir=self.app_dir,
-                project_id=self.project_id,
-                investigation_id=(
-                    self.active.investigation if self.active else None
-                ),
-                selected_entities=selected_entities,
-                selected_metrics=selected_metrics,
-            ),
-            _done,
-        )
+        self._open_universal_search(context="data", resource=resource)
 
     def _open_data_resource(
         self, kind: str, resource_id: str, label: str
@@ -4340,7 +3622,7 @@ class InvestigationHost(App):
                 remember(resource_id, label)
             else:
                 self.labels[resource_id] = label
-        self._show_data_resource_view(kind, resource_id, label)
+        self._activate_minor_tab(tab_id)
         self.refresh_shell_chrome()
 
     def _show_data_resource_view(
@@ -4355,11 +3637,14 @@ class InvestigationHost(App):
             ctx = focus_replace_context(parent, metric=[resource_id])
         elif kind == "release":
             ctx = focus_replace_context(parent, release=[resource_id])
+        elif kind == "series":
+            ctx = focus_replace_context(parent, series=[resource_id])
         else:
             ctx = None
         self.open_child_view(
             kind,
             context=ctx,
+            args={"series_id": resource_id} if kind == "series" else None,
             description=label or resource_id,
         )
 
@@ -4369,6 +3654,8 @@ class InvestigationHost(App):
         tab = self.shell_tabs.get(tab_id)
         if tab is None:
             return
+        self._route = None
+        self._route_back.clear()
         if tab.kind == "hub":
             self._show_data_hub()
             return
@@ -4376,23 +3663,14 @@ class InvestigationHost(App):
             self.action_go_home()
             return
         if tab.kind == "table":
-            cid = tab.payload.get("config_id")
-            qid = tab.payload.get("query_id")
-            kind = tab.payload.get("kind") or "cross_section"
-            if not cid or qid is None:
-                # Legacy sticky Table with no query — start the picker flow.
-                self.open_research_analytical_flow()
+            config = tab.payload.get("config")
+            if config is None or self.analytical_query_for_table(config.query_id) is None:
+                self.action_go_home()
                 return
-            self.open_child_view(
-                "table",
-                args={
-                    "sort_by": "value",
-                    "config_id": str(cid),
-                    "kind": str(kind),
-                    "query_id": int(qid),
-                },
-                description=tab.label,
-            )
+            self.open_child_view("table", args={"config": config, "query_id": config.query_id},
+                                 description=tab.label)
+            if self._session_runtime:
+                self._route_back.clear()
             return
         if tab.kind == "notes":
             self._show_notes_screen()
@@ -4407,10 +3685,12 @@ class InvestigationHost(App):
             if qid is not None:
                 self.open_query_view(int(qid))
             return
-        if tab.kind in {"entity", "metric", "release"}:
+        if tab.kind in {"entity", "metric", "release", "series"}:
             rid = str(tab.payload.get("id") or "")
             if rid:
                 self._show_data_resource_view(tab.kind, rid, tab.label)
+                if self._session_runtime:
+                    self._route_back.clear()
             return
         if tab.kind == "action":
             aid = tab.payload.get("action_id")
@@ -4455,79 +3735,11 @@ class InvestigationHost(App):
             self.switch_screen(screen)
         self.call_later(self.refresh_shell_chrome)
 
-    def _prefer_research_analytical_landing(self) -> None:
-        """Land on a CS/TS/MM table when possible — not Overview / chart workbench."""
-        active_id = self.shell_tabs.active_id("research")
-        active = self.shell_tabs.get(active_id or "") if active_id else None
-        if active is not None and active.kind == "table" and active.payload.get(
-            "query_id"
-        ) is not None:
-            return
-        tables = [
-            t
-            for t in self.shell_tabs.list_minors("research")
-            if t.kind == "table" and t.payload.get("query_id") is not None
-        ]
-        if tables:
-            self.shell_tabs.select_minor(tables[0].id, major="research")
-            return
-        if not self.investigation:
-            return
-        # No analytical tab yet — open the first non-empty query (or draft).
-        pick = None
-        draft = self._find_draft_query()
-        saved = [
-            q
-            for q in self.investigation.queries.values()
-            if q.in_report and not q.is_empty()
-        ]
-        if saved:
-            pick = min(saved, key=lambda q: q.id)
-        elif draft is not None and not draft.is_empty():
-            pick = draft
-        if pick is not None:
-            self.open_query_view(pick.id)
 
-    def _sync_research_minors_from_actions(self) -> None:
-        """Research minors come from analytical configs, not query workbench actions."""
-        self.shell_tabs.ensure_research_overview()
-        # Drop legacy chart-workbench query minors if still present.
-        for tab in list(self.shell_tabs.list_minors("research")):
-            if tab.kind == "query":
-                self.shell_tabs.close_minor(tab.id, major="research")
 
-    def _sync_research_analytical_tabs(self) -> None:
-        """One Research table minor tab per query (latest kind wins)."""
-        from .shell import MinorTab
 
-        session = self._load_active_session()
-        if session is None:
-            return
-        by_query: dict[int, object] = {}
-        for cfg in session.analytical_configs.values():
-            qid = getattr(cfg, "query_id", None)
-            if not isinstance(qid, int):
-                continue
-            by_query[qid] = cfg
-        for qid, cfg in by_query.items():
-            query = session.queries.get(qid)
-            label = cfg.display_label(query)  # type: ignore[union-attr]
-            tab_id = f"table:q:{qid}"
-            tab = MinorTab(
-                id=tab_id,
-                label=label,
-                kind="table",
-                payload={
-                    "config_id": cfg.id,  # type: ignore[union-attr]
-                    "query_id": qid,
-                    "kind": cfg.kind,  # type: ignore[union-attr]
-                },
-            )
-            stored = self.shell_tabs.add_minor(
-                tab, major="research", activate=False
-            )
-            stored.label = label
-            stored.payload = tab.payload
+
+
 
     def _session_id(self) -> str | None:
         if self.active and getattr(self.active, "session", None):
@@ -4543,52 +3755,47 @@ class InvestigationHost(App):
         return None
 
     def _load_active_session(self):
-        from .session_store import (
-            persist_investigation_as_session,
-            try_load_session,
-        )
+        return self._session_snapshot
 
-        sid = self._session_id()
-        if sid:
-            session = try_load_session(sid, app_dir=self.app_dir)
-            if session is not None:
-                return session
-        if self.investigation is not None:
-            # Materialize a Session from the live Investigation adapter.
-            persist_investigation_as_session(
-                self.investigation,
-                app_dir=self.app_dir,
-                session_id=sid or self.investigation.id,
-            )
-            return try_load_session(
-                sid or self.investigation.id, app_dir=self.app_dir
-            )
-        return None
+    def _run_session_command(self, name, inputs, *, actor="tui", session_id=None):
+        from ..ops.result import OperationError
+        from ..ops.session_commands import COMMANDS, execute
+
+        if name == "session.undo" and "revision" not in inputs and self._session_revision:
+            inputs = {**inputs, "revision": self._session_revision}
+        result = execute(name, inputs, session_id=session_id or self._session_id(),
+                         app_dir=self.app_dir, client=self.client, actor=actor)
+        if result.status == "error":
+            raise OperationError(result.error or f"{name} failed")
+        if COMMANDS[name].writes and name not in {"session.create", "session.clone"}:
+            self.resync_from_disk()
+        if result.audit_warning:
+            self.notify(result.audit_warning, severity="warning")
+        return result
+
+    def _submit_session_edit(self, name, inputs, *, actor="tui"):
+        try:
+            result = self._run_session_command(name, inputs, actor=actor)
+        except (ValueError, InvestigationError, OSError) as exc:
+            self.notify(str(exc), severity="error")
+            return None
+        self.notify(self._session_result_message(name, result.data))
+        return result.data
+
+    @staticmethod
+    def _session_result_message(name, data):
+        if isinstance(data, dict):
+            for key, label in (("note_id", "Note"), ("query_id", "Query"), ("session_id", "Session")):
+                if key in data:
+                    return f"{label} {data[key]} · {name.split('.')[-1]}"
+        if isinstance(data, list):
+            return f"{name} · {len(data)} results"
+        return f"{name} complete"
 
     def _sync_research_note_tabs(self) -> None:
         from .shell import MinorTab
 
-        # Sticky Notes list tab.
-        self.shell_tabs.add_minor(
-            MinorTab(id="research-notes", label="Notes", kind="notes"),
-            major="research",
-            activate=False,
-        )
-        session = self._load_active_session()
-        if session is None:
-            return
-        for note in session.notes.values():
-            label = (note.title or note.id)[:28]
-            self.shell_tabs.add_minor(
-                MinorTab(
-                    id=f"note:{note.id}",
-                    label=label,
-                    kind="note",
-                    payload={"note_id": note.id},
-                ),
-                major="research",
-                activate=False,
-            )
+        self.shell_tabs.add_minor(MinorTab("research-notes", "Notes", "notes"), major="research", activate=False)
 
     def _show_notes_screen(self) -> None:
         from .notes_screen import NotesScreen
@@ -4599,190 +3806,56 @@ class InvestigationHost(App):
         self._pop_transient_overlays()
         while len(self.screen_stack) > 2:
             self.pop_screen()
-        screen = NotesScreen(notes)
+        screen = NotesScreen(notes, queries=session.queries if session else None)
         if len(self.screen_stack) <= 1:
             self.push_screen(screen)
         else:
             self.switch_screen(screen)
         self.call_later(self.refresh_shell_chrome)
 
-    def _note_config_choices(self) -> list[tuple[str, str]]:
-        session = self._load_active_session()
-        if session is None:
-            return []
-        choices: list[tuple[str, str]] = []
-        for cid in sorted(session.analytical_configs):
-            cfg = session.analytical_configs[cid]
-            query = session.queries.get(cfg.query_id)
-            choices.append((cid, cfg.display_label(query)))
-        return choices
+
 
     def create_session_note(self) -> None:
-        from ..ops.result import OperationError
-        from ..ops.session_ops import note_add
         from .notes_screen import NoteEditModal
-        from .shell import MinorTab
 
-        def _done(note: object | None) -> None:
-            if note is None:
-                return
-            from .session import Note as SessionNote
+        def done(note):
+            if note is not None and self._submit_session_edit("note.add", self._note_form_data(note)):
+                self.shell_tabs.major = "research"
+                self.select_minor_tab("research-notes")
 
-            assert isinstance(note, SessionNote)
-            try:
-                result = note_add(
-                    title=note.title,
-                    text=note.text,
-                    series=list(note.series),
-                    from_=note.from_,
-                    to=note.to,
-                    citations=list(note.citations),
-                    query_id=note.query_id,
-                    analytical_config_id=note.analytical_config_id,
-                    source=note.source,
-                    investigation=self._session_id()
-                    or (
-                        self.investigation.id if self.investigation else None
-                    ),
-                    app_dir=self.app_dir,
-                )
-            except OperationError as exc:
-                self.notify(str(exc), severity="error")
-                return
-            if result.status == "error":
-                self.notify(result.error or "note.add failed", severity="error")
-                return
-            note_id = (result.data or {}).get("note_id", "?")
-            title = note.title or note_id
-            self.shell_tabs.major = "research"
-            self.shell_tabs.add_minor(
-                MinorTab(
-                    id=f"note:{note_id}",
-                    label=str(title)[:28],
-                    kind="note",
-                    payload={"note_id": note_id},
-                ),
-                major="research",
-                activate=True,
-            )
-            self.notify(f"Note {note_id} saved")
-            self._show_notes_screen()
+        self.push_screen(NoteEditModal(), done)
 
-        self.push_screen(
-            NoteEditModal(config_choices=self._note_config_choices()),
-            _done,
-        )
+    @staticmethod
+    def _note_form_data(note):
+        return {"title": note.title, "text": note.text, "series": list(note.series),
+                "from": note.from_, "to": note.to}
 
     def edit_session_note(self, note_id: str) -> None:
-        from ..ops.result import OperationError
-        from ..ops.session_ops import note_edit
         from .notes_screen import NoteEditModal
 
         session = self._load_active_session()
         if session is None or note_id not in session.notes:
-            self.notify(f"Note {note_id!r} not found", severity="error")
+            self.notify(f"Unknown Note {note_id!r}", severity="warning")
             return
-        existing = session.notes[note_id]
 
-        def _done(note: object | None) -> None:
-            if note is None:
-                return
-            from .session import Note as SessionNote
+        def done(note):
+            if note is not None:
+                self._submit_session_edit("note.edit", {"note_id": note_id, **self._note_form_data(note)})
 
-            assert isinstance(note, SessionNote)
-            try:
-                result = note_edit(
-                    note_id,
-                    title=note.title,
-                    text=note.text,
-                    series=list(note.series),
-                    from_=note.from_,
-                    to=note.to,
-                    citations=list(note.citations),
-                    query_id=existing.query_id,
-                    analytical_config_id=note.analytical_config_id,
-                    source=existing.source,
-                    investigation=self._session_id()
-                    or (
-                        self.investigation.id if self.investigation else None
-                    ),
-                    app_dir=self.app_dir,
-                )
-            except OperationError as exc:
-                self.notify(str(exc), severity="error")
-                return
-            if result.status == "error":
-                self.notify(
-                    result.error or "note.edit failed", severity="error"
-                )
-                return
-            self.notify(f"Note {note_id} updated")
-            self._show_notes_screen()
-
-        self.push_screen(
-            NoteEditModal(
-                existing,
-                config_choices=self._note_config_choices(),
-            ),
-            _done,
-        )
+        self.push_screen(NoteEditModal(session.notes[note_id]), done)
 
     def open_note_analytical_pin(self, note_id: str) -> None:
-        """Open the Research table tab pinned on a note."""
         session = self._load_active_session()
-        if session is None or note_id not in session.notes:
-            self.notify(f"Note {note_id!r} not found", severity="error")
+        note = session.notes.get(note_id) if session else None
+        config = session.note_view(note) if note is not None else None
+        if config is None:
+            self.notify("This Note has no view", severity="warning")
             return
-        pin = (session.notes[note_id].analytical_config_id or "").strip()
-        if not pin:
-            self.notify("Note has no pinned analytical config", severity="warning")
-            return
-        cfg = session.analytical_configs.get(pin)
-        if cfg is None:
-            self.notify(f"Pinned config {pin!r} missing", severity="error")
-            return
-        self.open_research_table_tab(
-            kind=cfg.kind,
-            query_id=cfg.query_id,
-            config_id=cfg.id,
-        )
+        self.open_research_table_tab(query_id=config.query_id, config=config, note_id=note_id)
 
     def undo_last_session_change(self) -> None:
-        """One-level Session YAML undo (History ``u`` / ``:undo``)."""
-        from ..ops.result import OperationError
-        from ..ops.session_ops import session_undo
-
-        try:
-            result = session_undo(
-                investigation=self._session_id()
-                or (self.investigation.id if self.investigation else None),
-                app_dir=self.app_dir,
-            )
-        except OperationError as exc:
-            self.notify(str(exc), severity="warning")
-            return
-        if result.status == "error":
-            self.notify(result.error or "undo failed", severity="error")
-            return
-        # Reload live Investigation adapter from restored Session.
-        sid = self._session_id() or (
-            self.investigation.id if self.investigation else None
-        )
-        if sid:
-            from .session_store import try_load_session
-
-            session = try_load_session(sid, app_dir=self.app_dir)
-            if session is not None and self.investigation is not None:
-                restored = session.to_investigation()
-                self.investigation.workspace = restored.workspace
-                self.investigation.queries = restored.queries
-                self.investigation.actions = restored.actions
-        self.notify("Session restored from previous save (one-level undo)")
-        self.refresh_shell_chrome()
-        if self.shell_tabs.major == "history":
-            self.switch_major_tab("history")
-        elif self.shell_tabs.major == "research":
-            self._show_notes_screen()
+        if self._submit_session_edit("session.undo", {}) and self.shell_tabs.major == "history":
+            self._show_history_screen()
 
     def _assistant_is_open(self) -> bool:
         from .assistant_screen import AssistantPanel
@@ -4841,28 +3914,14 @@ class InvestigationHost(App):
             )
             return
 
-        context: dict = {
+        session = self._load_active_session()
+        context = {
             "session_id": self._session_id(),
-            "major": getattr(self.shell_tabs, "major", None),
+            "major": self.shell_tabs.major,
+            "active_query_id": self._active_query_id(),
+            "queries": {qid: q.name for qid, q in session.queries.items()} if session else {},
+            "notes": {nid: n.title for nid, n in session.notes.items()} if session else {},
         }
-        try:
-            session = self._load_active_session()
-            draft = self._find_draft_query()
-            context.update(
-                {
-                    "draft_query_id": draft.id if draft else None,
-                    "query_ids": sorted(session.queries) if session else [],
-                    "analytical_config_ids": (
-                        sorted(session.analytical_configs) if session else []
-                    ),
-                }
-            )
-        except Exception as exc:  # noqa: BLE001
-            debug_exception(
-                "open_assistant context build failed",
-                exc,
-                app_dir=self.app_dir,
-            )
 
         def _dispatch(op: dict) -> str:
             token = set_default_actor("assistant")
@@ -4872,8 +3931,18 @@ class InvestigationHost(App):
                 reset_default_actor(token)
 
         def _propose(text, on_progress, should_cancel, reject=None):
-            from .assistant_propose import propose_from_utterance
+            import re
 
+            from .assistant_propose import propose_from_utterance
+            from .local_llm import stream_json_op
+
+            if re.match(r"(?i)^\s*(?:list|create|rename|delete|remove|edit|open|inspect|rerun|undo|save|add|move|evaluate|run)\b", text):
+                op = stream_json_op(text, context=context, app_dir=self.app_dir,
+                                    should_cancel=should_cancel, auto_setup=False)
+                if op.get("op") not in {"clarify", "unavailable"}:
+                    return op
+                if not re.match(r"(?i)^\s*(?:open|run|evaluate|create)\b", text):
+                    return op
             return propose_from_utterance(
                 text,
                 client=self.client,
@@ -4904,60 +3973,46 @@ class InvestigationHost(App):
 
     def _dispatch_assistant_op(self, op: dict) -> str:
         from ..ops.result import OperationError
-        from ..ops.query_ops import patch_query_op
-        from ..ops.session_ops import note_add
+        from ..ops.session_commands import COMMANDS
 
-        kind = op.get("op")
-        sid = self._session_id() or (
-            self.investigation.id if self.investigation else None
-        )
-        if kind == "query.add_resource":
-            qid = op.get("query_id")
-            if qid is None:
-                draft = self._find_draft_query()
-                qid = draft.id if draft else None
-            if qid is None:
-                raise OperationError("No query_id — create a query first.")
-            result = patch_query_op(
-                int(qid),
-                add_metric=op.get("metric"),
-                add_entity=op.get("entity"),
-                add_series=op.get("series"),
-                investigation=sid,
-                app_dir=self.app_dir,
-            )
-            if result.status == "error":
-                raise OperationError(result.error or "query.add_resource failed")
-            self._reload_everything(force_screen=False)
-            return f"Added resources to query {qid}"
-        if kind == "research.open_table":
-            self.open_research_table_tab(
-                kind=op.get("kind") or "time_series",
-                query_id=op.get("query_id"),
-                config_id=op.get("config_id"),
-            )
-            return "Opened Research table"
-        if kind == "note.add":
-            result = note_add(
-                title=op.get("title"),
-                text=op.get("text") or "",
-                analytical_config_id=op.get("analytical_config_id"),
-                investigation=sid,
-                app_dir=self.app_dir,
-            )
-            if result.status == "error":
-                raise OperationError(result.error or "note.add failed")
-            note_id = (result.data or {}).get("note_id", "?")
-            self._show_notes_screen()
-            return f"Note {note_id} saved"
-        if kind == "query.propose":
+        name = op.get("op")
+        inputs = {key: value for key, value in op.items() if key != "op"}
+        if name == "publish.preview" and self._session_runtime:
+            self.call_later(self._cmd_publish)
+            return "Review the publication and confirm to send it."
+        if name == "save.view":
+            result = self.save_current_view_as_note(actor="assistant")
+            if not result:
+                raise OperationError("Open a Research table before saving its view.")
+            return f"Saved Note {result['note_id']}"
+        if name == "query.add_resource":
+            name = "query.patch"
+            inputs = {"query_id": op.get("query_id") or self._active_query_id(), **{
+                f"add_{kind}": op[kind] for kind in ("metric", "entity", "series") if op.get(kind)
+            }}
+        if name == "research.open_table":
+            qid = op.get("query_id") or self._active_query_id()
+            if self.analytical_query_for_table(qid) is None:
+                raise OperationError("Choose a query first.")
+            self.open_research_table_tab(kind=op.get("kind"), query_id=qid)
+            return f"Opened query {qid}"
+        if name == "query.propose":
             return self._accept_query_propose(op)
-        if kind == "release.propose":
+        if name == "release.propose":
             return self._accept_release_propose(op)
-        raise OperationError(f"Unsupported assistant op {kind!r}")
+        if name not in COMMANDS:
+            raise OperationError(f"Unsupported assistant operation {name!r}.")
+        if not COMMANDS[name].writes:
+            self._show_session_result(name, inputs, actor="assistant")
+            return f"Running {name}…"
+        result = self._run_session_command(name, inputs, actor="assistant")
+        if result.data and name == "query.add":
+            self.call_later(self.open_query_view, result.data["query_id"])
+        return self._session_result_message(name, result.data)
 
     def _accept_query_propose(self, op: dict) -> str:
         from ..ops.result import OperationError
+        from .naming import suggest_query_name
 
         metrics = [str(m) for m in (op.get("metric") or []) if m]
         entities = [str(e) for e in (op.get("entity") or []) if e]
@@ -4967,15 +4022,17 @@ class InvestigationHost(App):
         for rid, lab in labels.items():
             if rid and lab:
                 self.remember_label(str(rid), str(lab))
-        title = (op.get("title") or "").strip() or None
-        kind = "multi_metric" if len(metrics) > 1 else "time_series"
-        self.open_research_from_pair(
-            metric_ids=metrics,
-            entity_ids=entities,
-            name=title,
-            kind=kind,
+        session = self._session_snapshot
+        title = (op.get("title") or "").strip() or suggest_query_name(
+            metrics, entities, labels=self.labels,
+            existing_names=[query.name or "" for query in session.queries.values()] if session else [],
         )
-        return f"Opened query ({len(metrics)} metrics × {len(entities)} entities)"
+        result = self._run_session_command("query.add", {
+            "name": title, "metric": metrics, "entity": entities, "tail": 24,
+        }, actor="assistant")
+        qid = result.data["query_id"]
+        self.open_query_view(qid)
+        return f"Opened query {qid} ({len(metrics)} metrics × {len(entities)} entities)"
 
     def _accept_release_propose(self, op: dict) -> str:
         from ..ops.result import OperationError
@@ -4989,40 +4046,39 @@ class InvestigationHost(App):
         return f"Opened release {label}"
 
     def open_history_event(self, event_id: str) -> None:
-        from .artifact_modal import ArtifactModal
+        if self._session_runtime:
+            self._show_session_result("history.inspect", {"event_id": str(event_id)})
+        else:
+            from ..ops.discovery import inspect_event
+            from .artifact_modal import ArtifactModal
 
-        self.push_screen(ArtifactModal(str(event_id), app_dir=self.app_dir))
+            result = inspect_event(str(event_id), app_dir=self.app_dir)
+            if result.status == "error":
+                self.notify(result.error or "Could not inspect event", severity="error")
+            else:
+                self.push_screen(ArtifactModal(result.data))
 
     def rerun_history_event(self, event_id: str) -> None:
-        try:
-            from ..ops.rerun import rerun_event
+        self._show_session_result("history.rerun", {"event_id": str(event_id)})
 
-            out = rerun_event(
-                str(event_id),
-                refresh=True,
-                client=self.client,
-                app_dir=self.app_dir,
-            )
-            if out.status == "error":
-                self.notify(out.error or "Rerun failed", severity="error")
-            else:
-                self.notify(f"Reran → {out.event_id}")
-                self.refresh_shell_chrome()
-                if self.shell_tabs.major == "history":
-                    self._show_history_screen()
-        except Exception as exc:  # noqa: BLE001
-            self.notify(str(exc), severity="error")
+    def list_history_events(self, *, actor=None, object_kind=None, limit=60, offset=0):
+        from ..ops.session_commands import execute
+
+        return execute("history.list", {"actor": actor, "object_kind": object_kind,
+                                        "limit": limit, "offset": offset},
+                       session_id=self._session_id(), app_dir=self.app_dir).data
 
     def action_show_activity(self) -> None:
+        if self._session_runtime:
+            self.switch_major_tab("history")
+            return
         """Legacy Shift+L drawer — now routes to the History major tab."""
         self.switch_major_tab("history")
 
     def _open_workspace_drawer(self) -> None:
-        """Workspace drawer retired from chrome — point users at queries."""
-        self.notify(
-            'Workspace chrome removed — use "/" to search and Q for queries',
-            severity="information",
-        )
+        """The old drawer survives only for guided legacy tutorials."""
+        if self.coach is not None:
+            self.push_screen(WorkspaceDrawer(self.workspace, labels=self.labels))
 
     def _open_search_drawer(self, resource_type: str, query: str) -> None:
         self.push_screen(
@@ -5131,6 +4187,22 @@ class InvestigationHost(App):
             except Exception:
                 pass
             return
+        if self._session_runtime and self._route_back:
+            base = self._route_back.pop()
+            if base is None:
+                self._activate_minor_tab(self.shell_tabs.active_id())
+            else:
+                self._route = base
+                self._show_front()
+            return
+        if self._session_runtime:
+            tab = self.shell_tabs.get(self.shell_tabs.active_id() or "")
+            if self.shell_tabs.major == "data" and tab and tab.kind != "hub":
+                self.select_minor_tab("data-hub")
+            elif self.shell_tabs.major == "research" and tab and tab.kind != "overview":
+                destination = "research-notes" if tab.payload.get("note_id") else "research-overview"
+                self.select_minor_tab(destination)
+            return
         if isinstance(self.screen, HomeScreen) and self._nav_dest:
             self.leave_destination()
             return
@@ -5174,6 +4246,9 @@ class InvestigationHost(App):
         self._confirm_delete_query(int(query_id))
 
     def _confirm_delete_query(self, query_id: int) -> None:
+        if self._session_runtime:
+            self._submit_session_edit("query.remove", {"query_id": query_id})
+            return
         if not self.investigation:
             return
         try:
@@ -5336,6 +4411,9 @@ class InvestigationHost(App):
         workspace: int = DEFAULT_WORKSPACE_ID,
     ) -> None:
         self._persist_workspace_if_dirty()
+        if self.coach is not None and investigation_id != self.coach.tutorial.investigation_id:
+            self.coach = None
+            self._pre_tutorial = None
         set_active(
             investigation_id,
             project=self.project_id,
@@ -5379,6 +4457,12 @@ class InvestigationHost(App):
         if back is not None:
             inv_id, action, project_id = back[0], back[1], back[2] if len(back) > 2 else None
             try:
+                from .session_store import session_exists
+
+                if session_exists(inv_id, app_dir=self.app_dir):
+                    self.project_id = inv_id
+                    self._switch_investigation(inv_id, action)
+                    return
                 if project_id is None:
                     project_id = find_investigation_project(
                         inv_id, app_dir=self.app_dir
@@ -5417,7 +4501,7 @@ class InvestigationHost(App):
 
     def _poll_activity_marks(self) -> None:
         """Refresh tab ● marks from recent action-log activity."""
-        if self._invalid or not self.project_id:
+        if self._invalid or self._session_runtime or not self.project_id:
             return
         try:
             from ..ops.runner import get_store

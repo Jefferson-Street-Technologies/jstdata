@@ -2,17 +2,26 @@
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import os
 import re
-import shutil
+import tempfile
 import time
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Literal, Optional, TypeVar, overload
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 import yaml
 
 from .. import client as _client
-from .batch_writer import ProjectLockError, _atomic_yaml, _lock_is_stale
+from .batch_writer import ProjectLockError
 from .model import Investigation, InvestigationError
 from .project_store import (
     list_projects,
@@ -24,9 +33,10 @@ from .session import Session, validate_session_id
 
 SESSION_FILENAME = "session.yaml"
 SESSION_BACKUP_FILENAME = "session.yaml.bak"
-LOCK_FILENAME = ".lock"
+LOCK_FILENAME = ".session.lock"
 _MIGRATED_MARKER = ".migrated-to-sessions"
 _SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+T = TypeVar("T")
 
 
 def sessions_dir(*, app_dir: Optional[Path] = None) -> Path:
@@ -92,7 +102,7 @@ def allocate_session_id(
 
 
 class SessionLock:
-    """Exclusive lock for one session directory (same pattern as projects)."""
+    """Crash-released, exclusive lock on a stable inode per Session."""
 
     def __init__(self, directory: Path, *, lock_timeout: float = 10.0):
         self.directory = Path(directory)
@@ -112,73 +122,61 @@ class SessionLock:
         self.directory.mkdir(parents=True, exist_ok=True)
         lock_path = self.directory / LOCK_FILENAME
         deadline = time.monotonic() + self.lock_timeout
-        while True:
-            try:
-                fd = os.open(
-                    str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY
-                )
-                os.write(fd, f"{os.getpid()}\n{time.time()}\n".encode("utf-8"))
-                self._lock_fd = fd
-                return
-            except FileExistsError:
-                if _lock_is_stale(lock_path):
-                    try:
-                        lock_path.unlink()
-                        continue
-                    except OSError:
-                        pass
-                if time.monotonic() >= deadline:
-                    raise ProjectLockError(
-                        f"Timed out waiting for session lock at {lock_path}."
-                    )
-                time.sleep(0.05)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            while True:
+                try:
+                    if os.name == "nt":
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self._lock_fd = fd
+                    return
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise ProjectLockError(
+                            f"Timed out waiting for session lock at {lock_path}."
+                        ) from exc
+                    time.sleep(0.05)
+        except BaseException:
+            os.close(fd)
+            raise
 
     def release(self) -> None:
         if self._lock_fd is None:
             return
-        lock_path = self.directory / LOCK_FILENAME
-        try:
-            os.close(self._lock_fd)
-        finally:
-            self._lock_fd = None
-            try:
-                lock_path.unlink()
-            except OSError:
-                pass
+        os.close(self._lock_fd)
+        self._lock_fd = None
 
 
-def save_session(session: Session, *, app_dir: Optional[Path] = None) -> Path:
-    """Atomically write session.yaml (keeps session.yaml.bak)."""
-    session.validate()
-    validate_session_id(session.id)
-    session.touch()
-    target_dir = session_dir(session.id, app_dir=app_dir)
-    target = session_yaml_path(session.id, app_dir=app_dir)
-    backup = session_backup_path(session.id, app_dir=app_dir)
-
-    with SessionLock(target_dir):
-        if target.is_file():
-            # Preserve previous durable version for recovery.
-            try:
-                shutil.copy2(target, backup)
-            except OSError:
-                pass
-        _atomic_yaml(target, session.to_dict())
-    return target
-
-
-def load_session(session_id: str, *, app_dir: Optional[Path] = None) -> Session:
-    validate_session_id(session_id)
-    target = session_yaml_path(session_id, app_dir=app_dir)
-    if not target.is_file():
-        raise InvestigationError(f"Session {session_id!r} not found.")
+def _read_optional(path: Path) -> Optional[bytes]:
     try:
-        with open(target, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-    except yaml.YAMLError as exc:
-        raise InvestigationError(f"Could not parse {target}: {exc}") from exc
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _atomic_bytes(target: Path, payload: bytes) -> None:
+    fd, temp = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, target)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def _decode_session(raw: bytes, path: Path, session_id: str) -> Session:
+    try:
+        data = yaml.safe_load(raw.decode("utf-8"))
+    except (UnicodeError, yaml.YAMLError) as exc:
+        raise InvestigationError(f"Could not parse {path}: {exc}") from exc
     if not isinstance(data, dict):
-        raise InvestigationError(f"Session file {target} is not a mapping.")
+        raise InvestigationError(f"Session file {path} is not a mapping.")
     session = Session.from_dict(data)
     if session.id != session_id:
         raise InvestigationError(
@@ -186,6 +184,134 @@ def load_session(session_id: str, *, app_dir: Optional[Path] = None) -> Session:
             f"declares id {session.id!r}."
         )
     return session
+
+
+def _commit_locked(
+    session: Session, target: Path, *, previous: Optional[bytes]
+) -> str:
+    """Commit valid YAML; swap old primary into the backup only if healthy."""
+    session.validate()
+    session.touch()
+    payload = yaml.safe_dump(
+        session.to_dict(), sort_keys=False, allow_unicode=True
+    ).encode("utf-8")
+    if previous is None:
+        _atomic_bytes(target, payload)
+    else:
+        backup = target.with_name(SESSION_BACKUP_FILENAME)
+        old_backup = _read_optional(backup)
+        _atomic_bytes(backup, previous)
+        try:
+            _atomic_bytes(target, payload)
+        except OSError:
+            if old_backup is None:
+                backup.unlink(missing_ok=True)
+            else:
+                _atomic_bytes(backup, old_backup)
+            raise
+    return _revision(payload)
+
+
+def save_session(session: Session, *, app_dir: Optional[Path] = None) -> Path:
+    """Atomically write session.yaml (keeps session.yaml.bak)."""
+    target = session_yaml_path(session.id, app_dir=app_dir)
+    with SessionLock(target.parent):
+        previous = _read_optional(target)
+        if previous is not None:
+            # Do not destroy a working backup by copying corrupt YAML over it.
+            _decode_session(previous, target, session.id)
+        _commit_locked(session, target, previous=previous)
+    return target
+
+
+@overload
+def edit_session(
+    session_id: str,
+    edit: Callable[[Session], T],
+    *,
+    app_dir: Optional[Path] = None,
+    with_revision: Literal[False] = False,
+) -> T: ...
+
+
+@overload
+def edit_session(
+    session_id: str,
+    edit: Callable[[Session], T],
+    *,
+    app_dir: Optional[Path] = None,
+    with_revision: Literal[True],
+) -> tuple[T, str]: ...
+
+
+@overload
+def edit_session(
+    session_id: str,
+    edit: Callable[[Session], T],
+    *,
+    app_dir: Optional[Path] = None,
+    with_revision: bool,
+) -> T | tuple[T, str]: ...
+
+
+def edit_session(
+    session_id: str,
+    edit: Callable[[Session], T],
+    *,
+    app_dir: Optional[Path] = None,
+    with_revision: bool = False,
+) -> T | tuple[T, str]:
+    """Lock, load, and apply an edit to the current Session; return its result.
+
+    An exception or an unchanged durable payload leaves both files untouched.
+    With ``with_revision``, also return the resulting YAML digest (captured
+    under the lock). The callback must not write to the same Session.
+    """
+    target = session_yaml_path(session_id, app_dir=app_dir)
+    with SessionLock(target.parent):
+        previous = _read_required(target, session_id)
+        session = _decode_session(previous, target, session_id)
+        before = deepcopy(session.to_dict())
+        result = edit(session)
+        if session.id != session_id:
+            raise InvestigationError("An edit cannot change the Session id.")
+        revision = (
+            _commit_locked(session, target, previous=previous)
+            if session.to_dict() != before
+            else _revision(previous)
+        )
+        return (result, revision) if with_revision else result
+
+
+def _read_required(target: Path, session_id: str) -> bytes:
+    raw = _read_optional(target)
+    if raw is None:
+        raise InvestigationError(f"Session {session_id!r} not found.")
+    return raw
+
+
+def _revision(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def load_session(session_id: str, *, app_dir: Optional[Path] = None) -> Session:
+    target = session_yaml_path(session_id, app_dir=app_dir)
+    return _decode_session(_read_required(target, session_id), target, session_id)
+
+
+def load_session_snapshot(
+    session_id: str, *, app_dir: Optional[Path] = None
+) -> tuple[Session, str]:
+    """Read the exact same YAML bytes for the decoded Session and its revision."""
+    target = session_yaml_path(session_id, app_dir=app_dir)
+    raw = _read_required(target, session_id)
+    return _decode_session(raw, target, session_id), _revision(raw)
+
+
+def session_revision(session_id: str, *, app_dir: Optional[Path] = None) -> str:
+    """Digest of the exact primary YAML, suitable for guarding restoration."""
+    target = session_yaml_path(session_id, app_dir=app_dir)
+    return _revision(_read_required(target, session_id))
 
 
 def try_load_session(
@@ -198,31 +324,51 @@ def try_load_session(
 
 
 def restore_session_from_backup(
-    session_id: str, *, app_dir: Optional[Path] = None
+    session_id: str,
+    *,
+    app_dir: Optional[Path] = None,
+    expected_current: Optional[str] = None,
+    recovery_only: bool = False,
 ) -> Session:
-    """Replace corrupt/missing primary YAML from ``session.yaml.bak``."""
-    validate_session_id(session_id)
+    """Undo one edit, or recover corrupt/missing YAML without replacing the backup.
+
+    Use ``expected_current`` to reject a restore after another writer's edit.
+    ``recovery_only`` refuses to clobber an otherwise healthy primary.
+    """
+    target = session_yaml_path(session_id, app_dir=app_dir)
     backup = session_backup_path(session_id, app_dir=app_dir)
-    if not backup.is_file():
-        raise InvestigationError(
-            f"No backup available for session {session_id!r}."
-        )
-    try:
-        with open(backup, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-    except yaml.YAMLError as exc:
-        raise InvestigationError(
-            f"Could not parse backup for session {session_id!r}: {exc}"
-        ) from exc
-    if not isinstance(data, dict):
-        raise InvestigationError(
-            f"Backup for session {session_id!r} is not a mapping."
-        )
-    session = Session.from_dict(data)
-    if session.id != session_id:
-        session.id = session_id
-    save_session(session, app_dir=app_dir)
-    return session
+    with SessionLock(target.parent):
+        current = _read_optional(target)
+        if expected_current is not None and (
+            current is None or _revision(current) != expected_current
+        ):
+            raise InvestigationError(
+                f"Session {session_id!r} changed since the requested revision."
+            )
+        healthy = None
+        current_session = None
+        if current is not None:
+            try:
+                current_session = _decode_session(current, target, session_id)
+            except InvestigationError:
+                pass
+            else:
+                healthy = current
+        if healthy is not None and recovery_only:
+            raise InvestigationError(f"Session {session_id!r} is not damaged.")
+        previous = _read_optional(backup)
+        if previous is None:
+            raise InvestigationError(f"No backup available for session {session_id!r}.")
+        session = _decode_session(previous, backup, session_id)
+        if current_session is not None:
+            session.query_sequence = max(
+                session.query_sequence, current_session.query_sequence
+            )
+            session.note_sequence = max(
+                session.note_sequence, current_session.note_sequence
+            )
+        _commit_locked(session, target, previous=healthy)
+        return session
 
 
 def _session_mtime(session_id: str, *, app_dir: Optional[Path] = None) -> float:
@@ -246,18 +392,9 @@ def list_sessions(*, app_dir: Optional[Path] = None) -> list[str]:
         if not yaml_path.is_file():
             continue
         sid = path.name
-        try:
-            session = load_session(sid, app_dir=app_dir)
-            stamp = session.updated_at or session.created_at
-            if stamp:
-                # ISO sorts lexicographically for UTC-Z / offset forms we write.
-                key = stamp
-            else:
-                key = str(_session_mtime(sid, app_dir=app_dir))
-            ranked.append((key, sid))
-        except InvestigationError:
-            ranked.append((str(_session_mtime(sid, app_dir=app_dir)), sid))
-    ranked.sort(key=lambda item: item[0], reverse=True)
+        if _SLUG_RE.fullmatch(sid):
+            ranked.append((_session_mtime(sid, app_dir=app_dir), sid))
+    ranked.sort(reverse=True)
     return [sid for _, sid in ranked]
 
 
@@ -286,8 +423,33 @@ def create_session(
         description=description,
         annotations=annotations,
     )
-    save_session(session, app_dir=app_dir)
+    _create_session_only(session, app_dir=app_dir)
     return session
+
+
+def _create_session_only(session: Session, *, app_dir: Optional[Path]) -> None:
+    target = session_yaml_path(session.id, app_dir=app_dir)
+    with SessionLock(target.parent):
+        if target.exists():
+            raise InvestigationError(f"Session {session.id!r} already exists.")
+        _commit_locked(session, target, previous=None)
+
+
+def clone_session(
+    source_id: str, *, session_id: Optional[str] = None, title: Optional[str] = None,
+    app_dir: Optional[Path] = None,
+) -> Session:
+    """Branch a local snapshot without inheriting its history or publication target."""
+    from .project_store import slugify_title
+
+    snapshot = load_session(source_id, app_dir=app_dir)
+    snapshot.title = (title or "").strip() or f"{snapshot.title} (branched)"
+    snapshot.id = (validate_session_id(session_id) if session_id is not None
+                   else allocate_session_id(preferred=slugify_title(snapshot.title), app_dir=app_dir))
+    snapshot.migrated_from = None
+    snapshot.touch(created=True)
+    _create_session_only(snapshot, app_dir=app_dir)
+    return snapshot
 
 
 def persist_investigation_as_session(
@@ -298,15 +460,19 @@ def persist_investigation_as_session(
 ) -> Path:
     """Write an Investigation into its Session file (create or update)."""
     sid = session_id or inv.id
-    existing = try_load_session(sid, app_dir=app_dir)
-    if existing is None:
-        session = Session.from_investigation(
-            inv, session_id=sid, copy_remarks_to_notes=True
-        )
-    else:
-        existing.apply_investigation(inv)
-        session = existing
-    return save_session(session, app_dir=app_dir)
+    target = session_yaml_path(sid, app_dir=app_dir)
+    with SessionLock(target.parent):
+        current = _read_optional(target)
+        if current is None:
+            session = Session.from_investigation(inv, session_id=sid)
+        else:
+            session = _decode_session(current, target, sid)
+            before = deepcopy(session.to_dict())
+            session.apply_investigation(inv if inv.id == sid else replace(inv, id=sid))
+            if session.to_dict() == before:
+                return target
+        _commit_locked(session, target, previous=current)
+    return target
 
 
 def _allocate_migrated_session_id(
@@ -426,7 +592,7 @@ def migrate_projects_to_sessions(
                 },
                 copy_remarks_to_notes=True,
             )
-            save_session(session, app_dir=app_dir)
+            _create_session_only(session, app_dir=app_dir)
             created.append(sid)
             lineage[(project_id, inv_id)] = sid
             known_ids.add(sid)
@@ -442,28 +608,17 @@ def migrate_projects_to_sessions(
     return created
 
 
-def _find_session_for_lineage(
-    project_id: str,
-    investigation_id: str,
-    *,
-    app_dir: Optional[Path],
-) -> Optional[str]:
-    lineage, known_ids = _build_session_lineage_index(app_dir=app_dir)
-    found = lineage.get((project_id, investigation_id))
-    if found is not None:
-        return found
-    if project_id == investigation_id and investigation_id in known_ids:
-        return investigation_id
-    return None
-
-
 def find_session_for_investigation(
-    investigation_id: str, *, app_dir: Optional[Path] = None
+    investigation_id: str, *, project_id: Optional[str] = None, app_dir: Optional[Path] = None
 ) -> Optional[str]:
     """Resolve a legacy investigation id to a Session id when possible."""
-    if session_exists(investigation_id, app_dir=app_dir):
+    if project_id is None and session_exists(investigation_id, app_dir=app_dir):
         return investigation_id
-    lineage, _known = _build_session_lineage_index(app_dir=app_dir)
+    lineage, known = _build_session_lineage_index(app_dir=app_dir)
+    if project_id is not None:
+        return lineage.get((project_id, investigation_id)) or (
+            investigation_id if project_id == investigation_id and investigation_id in known else None
+        )
     for (_project, investigation), sid in lineage.items():
         if investigation == investigation_id:
             return sid

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from dataclasses import replace
+from typing import Optional
 
+from rich.markup import escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
@@ -11,7 +13,6 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Label, ListItem, ListView, Static, TextArea
 
 from ..actions.screen import BaseScreen
-from .analytical import ObservationCite
 from .session import Note
 from .ui_primitives import ActionButton
 
@@ -38,8 +39,7 @@ def _cite_summary(note: Note) -> str:
 
 
 def _pin_summary(note: Note) -> str:
-    pin = (note.analytical_config_id or "").strip()
-    return f"pin: {pin}" if pin else ""
+    return "Saved view" if note.view or note.analytical_config_id else ""
 
 
 def _parse_series_field(raw: str) -> list[str]:
@@ -68,65 +68,40 @@ class NoteEditModal(ModalScreen[Optional[Note]]):
         width: 72;
         height: auto;
         max-height: 30;
-        border: thick #4ade80;
-        background: #111111;
+        border: thick $accent;
+        background: $surface;
         padding: 1 2;
     }
-    #note-edit-title { color: #4ade80; text-style: bold; margin-bottom: 1; }
+    #note-edit-title { color: $accent; text-style: bold; margin-bottom: 1; }
     #note-edit-name {
         margin-bottom: 1;
-        background: #0a0a0a;
-        border: tall #333;
+        background: $background;
+        border: tall $border;
     }
     #note-edit-body {
         height: 7;
         margin-bottom: 1;
-        background: #0a0a0a;
-        border: tall #333;
+        background: $background;
+        border: tall $border;
     }
     #note-edit-series,
     #note-edit-from,
-    #note-edit-to,
-    #note-edit-pin {
+    #note-edit-to {
         margin-bottom: 1;
-        background: #0a0a0a;
-        border: tall #333;
+        background: $background;
+        border: tall $border;
     }
-    #note-edit-hint { color: #888; }
+    #note-edit-hint { color: $foreground-muted; }
     """
 
-    def __init__(
-        self,
-        note: Optional[Note] = None,
-        *,
-        config_choices: Optional[Sequence[tuple[str, str]]] = None,
-    ) -> None:
+    def __init__(self, note: Note | None = None) -> None:
         super().__init__()
         self._note = note
-        # (config_id, label) for pin helper text
-        self._config_choices = list(config_choices or [])
 
     def compose(self) -> ComposeResult:
-        series_value = ""
-        from_value = ""
-        to_value = ""
-        pin_value = ""
-        if self._note is not None:
-            series_value = " ".join(self._note.series)
-            from_value = self._note.from_ or ""
-            to_value = self._note.to or ""
-            pin_value = self._note.analytical_config_id or ""
-        pin_hint = "Pin analytical_config id (clear to unpin)"
-        if self._config_choices:
-            sample = ", ".join(
-                f"{cid}" for cid, _ in self._config_choices[:4]
-            )
-            more = (
-                f" +{len(self._config_choices) - 4}"
-                if len(self._config_choices) > 4
-                else ""
-            )
-            pin_hint = f"Pin config id — available: {sample}{more}"
+        series_value = " ".join(self._note.series) if self._note else ""
+        from_value = (self._note.from_ or "") if self._note else ""
+        to_value = (self._note.to or "") if self._note else ""
         with Vertical(id="note-edit-box"):
             yield Label(
                 "Edit note" if self._note else "New note",
@@ -156,13 +131,8 @@ class NoteEditModal(ModalScreen[Optional[Note]]):
                 placeholder="Cite to (YYYY-MM-DD, optional)",
                 id="note-edit-to",
             )
-            yield Input(
-                value=pin_value,
-                placeholder=pin_hint,
-                id="note-edit-pin",
-            )
             yield Label(
-                "Ctrl+S save · Esc cancel · pin opens Research table on Enter",
+                "Ctrl+S save · Esc cancel",
                 id="note-edit-hint",
             )
 
@@ -173,52 +143,17 @@ class NoteEditModal(ModalScreen[Optional[Note]]):
         self.dismiss(None)
 
     def action_save(self) -> None:
-        title = self.query_one("#note-edit-name", Input).value.strip() or None
-        text = self.query_one("#note-edit-body", TextArea).text.strip()
-        if not text:
-            self.notify("Note needs text", severity="warning")
-            return
-        series = _parse_series_field(
-            self.query_one("#note-edit-series", Input).value
+        note = replace(
+            self._note or Note(id="pending"),
+            title=self.query_one("#note-edit-name", Input).value.strip() or None,
+            text=self.query_one("#note-edit-body", TextArea).text.strip(),
+            series=_parse_series_field(self.query_one("#note-edit-series", Input).value),
+            from_=self.query_one("#note-edit-from", Input).value.strip() or None,
+            to=self.query_one("#note-edit-to", Input).value.strip() or None,
         )
-        start = self.query_one("#note-edit-from", Input).value.strip() or None
-        end = self.query_one("#note-edit-to", Input).value.strip() or None
-        pin = self.query_one("#note-edit-pin", Input).value.strip() or None
-        if pin and self._config_choices:
-            known = {cid for cid, _ in self._config_choices}
-            if pin not in known:
-                self.notify(
-                    f"Unknown config {pin!r} — pick from Session configs",
-                    severity="warning",
-                )
-                return
-        citations: list[ObservationCite] = []
-        if self._note is not None:
-            citations = list(self._note.citations)
-        if self._note is None:
-            note = Note(
-                id="pending",
-                title=title,
-                text=text,
-                series=series,
-                from_=start,
-                to=end,
-                citations=citations,
-                analytical_config_id=pin,
-            )
-        else:
-            note = Note(
-                id=self._note.id,
-                title=title,
-                text=text,
-                query_id=self._note.query_id,
-                analytical_config_id=pin,
-                series=series,
-                from_=start,
-                to=end,
-                citations=citations,
-                source=self._note.source,
-            )
+        if not (note.text or note.view or note.analytical_config_id or note.observation_cites()):
+            self.notify("A Note needs some text, evidence, or a view", severity="warning")
+            return
         self.dismiss(note)
 
 
@@ -229,7 +164,7 @@ class NotesScreen(BaseScreen):
         Binding("n", "new_note", "New", show=False),
         Binding("enter", "open_or_edit", "Open/Edit", show=False),
         Binding("e", "edit_note", "Edit", show=False),
-        Binding("o", "open_pin", "Open pin", show=False),
+        Binding("o", "open_pin", "Open view", show=False),
         Binding("j", "cursor_down", "Down", show=False),
         Binding("k", "cursor_up", "Up", show=False),
         Binding("down", "cursor_down", "Down", show=False),
@@ -238,7 +173,7 @@ class NotesScreen(BaseScreen):
 
     FOOTER_CHROME: tuple[str, ...] = (
         "[bold]n[/bold] new",
-        "[bold]Enter[/bold] open pin / edit",
+        "[bold]Enter[/bold] open view / edit",
         "[bold]e[/bold] edit",
         "[bold]Esc[/bold] Back",
     )
@@ -249,7 +184,7 @@ class NotesScreen(BaseScreen):
         padding: 1 2;
     }
     #notes-title {
-        color: #f5f5f5;
+        color: $foreground;
         text-style: bold;
         height: 1;
         margin-bottom: 1;
@@ -261,9 +196,10 @@ class NotesScreen(BaseScreen):
     }
     """
 
-    def __init__(self, notes: Optional[list[Note]] = None) -> None:
+    def __init__(self, notes: Optional[list[Note]] = None, *, queries=None) -> None:
         super().__init__()
         self._notes: list[Note] = list(notes or [])
+        self._queries = queries or {}
 
     def compose_body(self) -> ComposeResult:
         with Vertical(id="notes-body"):
@@ -292,18 +228,17 @@ class NotesScreen(BaseScreen):
             listing.append(ListItem(Label("(no notes yet — press n)")))
             return
         for note in self._notes:
-            title = note.title or note.id
+            query = self._queries.get(note.query_id)
+            title = note.title or (query.name if query and note.view else None) or note.id
             preview = (note.text or "").strip().replace("\n", " ")
             if len(preview) > 72:
                 preview = preview[:71] + "…"
             meta_bits = [b for b in (_pin_summary(note), _cite_summary(note)) if b]
-            second = preview or "(empty)"
-            if meta_bits:
-                second = f"{' · '.join(meta_bits)}\n{second}"
+            second = " · ".join([*meta_bits, preview] if preview else meta_bits)
             listing.append(
                 ListItem(
                     Label(
-                        f"[bold]{title}[/]\n[dim]{second}[/]",
+                        f"[bold]{escape(title)}[/]\n[dim]{escape(second)}[/]",
                         markup=True,
                     )
                 )
@@ -342,24 +277,20 @@ class NotesScreen(BaseScreen):
         if idx is None:
             return
         note = self._notes[idx]
-        pin = (note.analytical_config_id or "").strip()
-        if not pin:
-            self.notify("Note has no pinned analytical config", severity="warning")
+        if not (note.view or note.analytical_config_id):
+            self.notify("This Note has no view", severity="warning")
             return
         fn = getattr(self.app, "open_note_analytical_pin", None)
         if callable(fn):
             fn(note.id)
-            return
-        open_fn = getattr(self.app, "open_research_table_tab", None)
-        if callable(open_fn):
-            open_fn(config_id=pin)
+
 
     def action_open_or_edit(self) -> None:
         idx = self._selected_index()
         if idx is None:
             return
         note = self._notes[idx]
-        if (note.analytical_config_id or "").strip():
+        if note.view or note.analytical_config_id:
             self.action_open_pin()
             return
         self.action_edit_note()

@@ -356,14 +356,14 @@ def test_ensure_analytical_config_reuses_query_kind(tmp_path: Path):
 
 
 def test_default_analytical_kind_for_query():
-    from jstdata.investigation.host import InvestigationHost
+    from jstdata.ops.session_commands import default_table_kind
 
     ts = Query(id=1, metric=["gdp"], entity=["usa"])
-    assert InvestigationHost.default_analytical_kind_for_query(ts) == "time_series"
+    assert default_table_kind(ts) == "time_series"
     mm = Query(id=2, metric=["gdp", "cpi"], entity=["usa"])
-    assert InvestigationHost.default_analytical_kind_for_query(mm) == "multi_metric"
+    assert default_table_kind(mm) == "multi_metric"
     cs = Query(id=3, metric=["gdp", "cpi"], entity=["usa", "china"])
-    # Many metrics still prefer multi_metric over CS.
-    assert InvestigationHost.default_analytical_kind_for_query(cs) == "multi_metric"
+    # Multi-entity inputs don't select a single entity implicitly.
+    assert default_table_kind(cs) == "cross_section"
     empty = Query(id=4)
-    assert InvestigationHost.default_analytical_kind_for_query(empty) == "cross_section"
+    assert default_table_kind(empty) == "cross_section"

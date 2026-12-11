@@ -120,50 +120,50 @@ class MetricScreen(BaseScreen):
         padding: 0 1;
     }
     #metric-title {
-        color: #f5f5f5;
+        color: $foreground;
         text-style: bold;
         height: 1;
         margin-top: 1;
     }
     #metric-meta {
-        color: #888;
+        color: $foreground-muted;
         height: 1;
     }
     #metric-actions {
         height: 1;
-        color: #a8a8a8;
+        color: $foreground-muted;
         margin: 0 0 0 0;
     }
     #metric-tabs {
         height: 1;
         margin: 1 0 0 0;
-        background: #0a0a0a;
+        background: $background;
     }
     #metric-tabs ActionButton.-tab {
-        color: #e5e5e5;
-        background: #333333;
+        color: $foreground;
+        background: $boost;
     }
     #metric-tabs ActionButton.-tab.-active {
-        color: #0a0a0a;
-        background: #86efac;
+        color: $foreground;
+        background: $surface-active;
         text-style: bold;
     }
     #metric-status {
-        color: #666;
+        color: $foreground-muted;
         height: 1;
     }
     #assoc-filter-wrap {
         height: 3;
         margin: 0 0 1 0;
         display: none;
-        background: #141414;
+        background: $surface;
     }
     #assoc-filter-wrap.-visible {
         display: block;
     }
     #assoc-filter-kicker {
         width: auto;
-        color: #86efac;
+        color: $accent;
         text-style: bold;
         padding: 0 1;
         height: 3;
@@ -172,17 +172,17 @@ class MetricScreen(BaseScreen):
     #assoc-filter {
         width: 1fr;
         height: 3;
-        background: #1a1a1a;
-        border: tall #404040;
+        background: $surface;
+        border: tall $border-blurred;
         padding: 0 1;
-        color: #f5f5f5;
+        color: $foreground;
     }
     #assoc-filter:focus {
-        border: tall #86efac;
+        border: tall $accent;
     }
     #entities-list, #releases-list {
         height: 1fr;
-        background: #0c0c0c;
+        background: $background;
         display: none;
     }
     ReleaseAssocRow {
@@ -190,30 +190,30 @@ class MetricScreen(BaseScreen):
         min-height: 3;
         max-height: 5;
         padding: 1 1;
-        border-left: solid #0c0c0c;
+        border-left: solid $background;
         background: transparent;
-        color: #e0e0e0;
+        color: $foreground;
     }
     ReleaseAssocRow.--highlight {
-        background: #1a3a2a;
-        border-left: solid #4ade80;
+        background: $surface-active;
+        border-left: solid $accent;
     }
     .assoc-name {
         height: 1;
-        color: #f5f5f5;
+        color: $foreground;
         text-style: bold;
     }
     .assoc-meta {
         height: 1;
-        color: #a8a8a8;
+        color: $foreground-muted;
     }
     .assoc-id {
         height: 1;
-        color: #555;
+        color: $foreground-muted;
     }
     #metric-definition {
         height: 1fr;
-        color: #c0c0c0;
+        color: $foreground;
         padding: 0 1;
     }
     #metric-def-desc-wrap {
@@ -223,67 +223,67 @@ class MetricScreen(BaseScreen):
     }
     #metric-def-desc {
         height: auto;
-        color: #d4d4d4;
+        color: $foreground;
     }
     #metric-variants-label, #metric-taxonomies-label {
         height: 1;
-        color: #f5f5f5;
+        color: $foreground;
         text-style: bold;
         margin-top: 1;
     }
     #metric-variants {
         height: auto;
-        color: #d4d4d4;
-        background: #0c0c0c;
+        color: $foreground;
+        background: $background;
         padding: 0 1;
     }
     #metric-taxonomies {
         height: 1fr;
         min-height: 5;
-        background: #0c0c0c;
+        background: $background;
     }
     DataTable > .datatable--header {
-        background: #1a1a1a;
-        color: #86efac;
+        background: $surface;
+        color: $accent;
         text-style: bold;
     }
     DataTable > .datatable--cursor {
-        background: #1a3a2a;
-        color: #f5f5f5;
+        background: $surface-active;
+        color: $foreground;
     }
     EntityAssocRow {
         height: auto;
         min-height: 3;
         max-height: 5;
         padding: 1 1;
-        border-left: solid #0c0c0c;
+        border-left: solid $background;
         background: transparent;
-        color: #e0e0e0;
+        color: $foreground;
     }
     EntityAssocRow.--highlight {
-        background: #1a3a2a;
-        border-left: solid #4ade80;
+        background: $surface-active;
+        border-left: solid $accent;
     }
     .assoc-name {
         height: 1;
-        color: #f5f5f5;
+        color: $foreground;
         text-style: bold;
     }
     .assoc-meta {
         height: 1;
-        color: #a8a8a8;
+        color: $foreground-muted;
     }
     .assoc-id {
         height: 1;
-        color: #555;
+        color: $foreground-muted;
     }
     ListView > ListItem,
     ListView > ListItem:hover {
         background: transparent;
-        color: #e0e0e0;
+        color: $foreground;
     }
     ListView > ListItem.--highlight {
-        background: #1a3a2a;
+        background: $surface-active;
     }
     """
 
@@ -336,8 +336,8 @@ class MetricScreen(BaseScreen):
             yield Label("", id="metric-title")
             yield Static("", id="metric-meta", markup=True)
             yield Static(
-                "[bold #86efac]View chart[/] ↵   "
-                "[bold #86efac]Collect entity[/] space   "
+                "[bold]Inspect entity[/] ↵   "
+                "[bold]Collect entity[/] space   "
                 "[dim]a[/] this metric",
                 id="metric-actions",
                 markup=True,
@@ -762,14 +762,6 @@ class MetricScreen(BaseScreen):
         entity = self._highlighted_entity()
         if entity is None:
             self.notify("No entity highlighted", severity="warning")
-            return
-        # Data drill: named query + Research time_series for this metric×entity.
-        drill_fn = getattr(self.app, "open_research_from_pair", None) or getattr(
-            self.app, "open_direct_query_chart", None
-        )
-        metric_ids = [self._metric_id] if self._metric_id else []
-        if callable(drill_fn) and metric_ids:
-            drill_fn(metric_ids=metric_ids, entity_ids=[entity.id])
             return
         if open_fn is None:
             self.notify("Host cannot open child views", severity="error")

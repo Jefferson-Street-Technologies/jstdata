@@ -41,6 +41,10 @@ _HOME = {
 }
 
 _SCREENS = {
+    "ResearchOverview": (
+        'Press "N" to start a query, or choose one in the query rail. '
+        'Press ":" to add Notes or queries to the Investigation.'
+    ),
     "ResearchRootScreen": (
         'Overview. Press "N" for a new Research table — pick kind + named query. '
         '"Q" jumps queries; "/" searches.'
@@ -63,19 +67,19 @@ _SCREENS = {
         'sidebar for TS/CS/MM kinds.'
     ),
     "SeriesScreen": (
-        '"Enter" or "p" plots this series. "m"/"e" open the parent metric or entity.'
+        'Press "Enter" to create a query for this series. Use "m" or "e" for metadata.'
     ),
     "TableScreen": (
-        'Press "r" to load. Tabs switch CS/TS/MM ("1"/"2"/"3"). Population comes from '
-        'the query. Mixed frequency or units hard-block the table.'
+        'Research updates when selections change. Use the CS/TS/MM controls for layout. '
+        'Press "s" to save the view as a Note.'
     ),
     "NotesScreen": (
         'Press "n" for a new note. Cites are series/time filters, not value snapshots. '
-        '"Enter" edits the highlighted note.'
+        'Press "Enter" to open its view or "e" to edit the same Note.'
     ),
     "DataHubScreen": (
         'Press "/" to search entities, metrics, or releases. "e"/"m"/"l" scope the '
-        'same search. "Space" on a hit opens a drawer to pick or create a query.'
+        'same search. Open a result to inspect it before adding anything to a query.'
     ),
     "HistoryScreen": (
         'Activity trail for this Session — no query list here. Press "u" to undo '

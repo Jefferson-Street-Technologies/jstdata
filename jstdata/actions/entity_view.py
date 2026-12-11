@@ -206,46 +206,46 @@ class EntityScreen(BaseScreen):
         padding: 0 1;
     }
     #entity-title {
-        color: #f5f5f5;
+        color: $foreground;
         text-style: bold;
         height: 1;
         margin-top: 1;
     }
     #entity-meta {
-        color: #888;
+        color: $foreground-muted;
         height: 1;
     }
     #entity-actions {
-        color: #a0a0a0;
+        color: $foreground-muted;
         height: 1;
         margin-bottom: 1;
     }
     #entity-tabs {
         height: 1;
         margin: 1 0 0 0;
-        background: #0a0a0a;
+        background: $background;
     }
     #entity-tabs ActionButton.-tab {
-        color: #e5e5e5;
-        background: #333333;
+        color: $foreground;
+        background: $boost;
     }
     #entity-tabs ActionButton.-tab.-active {
-        color: #0a0a0a;
-        background: #86efac;
+        color: $foreground;
+        background: $surface-active;
         text-style: bold;
     }
     #entity-status {
-        color: #666;
+        color: $foreground-muted;
         height: 1;
     }
     #assoc-filter-wrap {
         height: 3;
         margin: 0 0 1 0;
-        background: #141414;
+        background: $surface;
     }
     #assoc-filter-kicker {
         width: auto;
-        color: #86efac;
+        color: $accent;
         text-style: bold;
         padding: 0 1;
         height: 3;
@@ -254,66 +254,66 @@ class EntityScreen(BaseScreen):
     #assoc-filter {
         width: 1fr;
         height: 3;
-        background: #1a1a1a;
-        border: tall #404040;
+        background: $surface;
+        border: tall $border-blurred;
         padding: 0 1;
-        color: #f5f5f5;
+        color: $foreground;
     }
     #assoc-filter:focus {
-        border: tall #86efac;
+        border: tall $accent;
     }
     #metrics-list, #relations-list, #releases-list {
         height: 1fr;
-        background: #0c0c0c;
+        background: $background;
     }
     MetricAssocRow, ReleaseAssocRow {
         height: auto;
         min-height: 4;
         max-height: 6;
         padding: 1 1;
-        border-left: solid #0c0c0c;
+        border-left: solid $background;
         background: transparent;
-        color: #e0e0e0;
+        color: $foreground;
     }
     MetricAssocRow.--highlight, ReleaseAssocRow.--highlight {
-        background: #1a3a2a;
-        border-left: solid #4ade80;
+        background: $surface-active;
+        border-left: solid $accent;
     }
     RelationRow {
         height: 2;
         min-height: 2;
         max-height: 2;
         padding: 0 1;
-        border-left: solid #0c0c0c;
+        border-left: solid $background;
     }
     RelationRow.--highlight {
-        background: #1a3a2a;
-        border-left: solid #4ade80;
+        background: $surface-active;
+        border-left: solid $accent;
     }
     .assoc-name {
         height: 1;
-        color: #f5f5f5;
+        color: $foreground;
         text-style: bold;
     }
     .assoc-meta {
         height: 1;
-        color: #a8a8a8;
+        color: $foreground-muted;
     }
     .assoc-desc {
         height: 1;
-        color: #888;
+        color: $foreground-muted;
     }
     .assoc-id {
         height: 1;
-        color: #555;
+        color: $foreground-muted;
     }
     ListView > ListItem,
     ListView > ListItem:hover {
         background: transparent;
-        color: #e0e0e0;
+        color: $foreground;
     }
     ListView > ListItem.--highlight {
-        background: #1a3a2a;
+        background: $surface-active;
     }
     """
 
@@ -381,8 +381,8 @@ class EntityScreen(BaseScreen):
             yield Label("", id="entity-title")
             yield Static("", id="entity-meta", markup=True)
             yield Static(
-                "[bold #86efac]View chart[/] ↵   "
-                "[bold #86efac]Collect metric[/] space   "
+                "[bold]Inspect metric[/] ↵   "
+                "[bold]Collect metric[/] space   "
                 "[dim]a[/] this entity",
                 id="entity-actions",
                 markup=True,
@@ -743,14 +743,6 @@ class EntityScreen(BaseScreen):
         metric = self._highlighted_metric()
         if metric is None:
             self.notify("No metric highlighted", severity="warning")
-            return
-        # Data drill: named query + Research time_series for this entity×metric.
-        drill_fn = getattr(self.app, "open_research_from_pair", None) or getattr(
-            self.app, "open_direct_query_chart", None
-        )
-        entity_ids = [self._entity_id] if self._entity_id else []
-        if callable(drill_fn) and entity_ids:
-            drill_fn(metric_ids=[metric.id], entity_ids=entity_ids)
             return
         open_fn(
             "metric",

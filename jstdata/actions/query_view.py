@@ -2548,13 +2548,6 @@ class QueryScreen(BaseScreen):
                 self._resync_after_op()
             except Exception as exc:  # noqa: BLE001
                 self.notify(str(exc), severity="error")
-            # Mint a fresh empty draft slot after auto-promote.
-            ensure = getattr(self.app, "ensure_draft_query", None)
-            if callable(ensure):
-                try:
-                    ensure(reset=True)
-                except Exception:  # noqa: BLE001
-                    pass
             refresh = getattr(self.app, "refresh_shell_chrome", None)
             if callable(refresh):
                 refresh()

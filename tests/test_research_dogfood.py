@@ -11,7 +11,7 @@ from jstdata.investigation.api import add_query, persist_investigation
 from jstdata.investigation.local_llm import ASSISTANT_OPS, validate_assistant_op
 from jstdata.investigation.naming import suggest_query_name, unique_query_name
 from jstdata.investigation.session import Note
-from jstdata.ops.session_ops import note_add
+from jstdata.ops.session_commands import execute
 
 
 def test_suggest_query_name_truncates_and_falls_back():
@@ -106,30 +106,19 @@ def test_note_pin_round_trip(tmp_path: Path):
     )
     save_session(session, app_dir=tmp_path)
 
-    result = note_add(
-        title="Pinned",
-        text="See the time series",
-        analytical_config_id=cfg.id,
-        investigation="pin-demo",
+    result = execute(
+        "note.add",
+        {"title": "Pinned", "text": "See the time series", "view": cfg.to_dict()},
+        session_id="pin-demo",
         app_dir=tmp_path,
     )
     assert result.status == "success"
     note_id = result.data["note_id"]
     session = load_session("pin-demo", app_dir=tmp_path)
-    assert session.notes[note_id].analytical_config_id == cfg.id
-
-    # Persist clear pin via Note.to_dict / from_dict
-    session.notes[note_id].analytical_config_id = None
-    save_session(session, app_dir=tmp_path)
-    session = load_session("pin-demo", app_dir=tmp_path)
-    assert session.notes[note_id].analytical_config_id is None
-
-    # Re-pin and ensure open path has config
-    session.notes[note_id].analytical_config_id = cfg.id
-    save_session(session, app_dir=tmp_path)
-    session = load_session("pin-demo", app_dir=tmp_path)
-    pin = session.notes[note_id].analytical_config_id
-    assert pin in session.analytical_configs
+    note = session.notes[note_id]
+    assert note.view.query_id == query.id
+    assert "analytical_config_id" not in note.to_dict()
+    assert note.to_dict()["view"]["kind"] == "time_series"
 
 
 def test_assistant_stays_under_jstdata_root(tmp_path: Path):
@@ -409,7 +398,7 @@ def test_strip_llama_noise_extracts_json():
     assert op["message"] == "ok"
 
 
-def test_colon_opens_assistant_bar_and_cycles_to_palette(tmp_path: Path):
+def test_colon_opens_palette_and_cycles_to_assistant(tmp_path: Path):
     import asyncio
 
     from jstdata.investigation import resume_or_create_investigation
@@ -431,7 +420,10 @@ def test_colon_opens_assistant_bar_and_cycles_to_palette(tmp_path: Path):
         app = InvestigationHost(_Client(), app_dir=tmp_path)
         async with app.run_test(size=(120, 40)) as pilot:
             await pilot.pause(0.1)
-            # ``:`` opens the footer assistant (not a modal).
+            # The first colon opens the palette; an empty second colon opens the assistant.
+            await pilot.press("colon")
+            await pilot.pause(0.2)
+            assert isinstance(app.screen, CommandPalette)
             await pilot.press("colon")
             await pilot.pause(0.2)
             panel = app.screen.query_one("#assistant-panel", AssistantPanel)
@@ -640,12 +632,11 @@ def test_preview_session_sections_html(tmp_path: Path):
     save_session(session, app_dir=tmp_path)
 
     html = session_sections_html("preview-demo", app_dir=tmp_path)
-    assert "Preview Demo" in html
     assert "GDP · USA" in html
-    assert cfg.id in html
-    assert "pin:" in html
+    assert "Saved view" in html
+    assert cfg.id not in html
     assert "Pinned note body" in html
-    assert "workspace is vestigial" in html
+    assert "workspace is vestigial" not in html
 
 
 def test_open_query_view_routes_to_analytical_table(tmp_path: Path):
@@ -686,65 +677,7 @@ def test_open_query_view_routes_to_analytical_table(tmp_path: Path):
     host.open_research_table_tab.assert_called_once()
     kwargs = host.open_research_table_tab.call_args.kwargs
     assert kwargs["query_id"] == q.id
-    assert kwargs["kind"] == "time_series"
-
-
-def test_prefer_research_analytical_landing_selects_table(tmp_path: Path):
-    from unittest.mock import MagicMock
-
-    from jstdata.investigation.active import ActiveContext
-    from jstdata.investigation.host import InvestigationHost
-    from jstdata.investigation.shell import ShellTabState
-
-    inv = create_investigation(
-        "land-demo",
-        title="Land",
-        app_dir=tmp_path,
-        activate=True,
-        open_tui=False,
-    )
-    q = add_query(
-        inv,
-        name="GDP",
-        metric=["gdp"],
-        entity=["usa"],
-        app_dir=tmp_path,
-        persist=True,
-    )
-    q.in_report = True
-    persist_investigation(inv, app_dir=tmp_path)
-    session = load_session("land-demo", app_dir=tmp_path)
-    session.apply_investigation(inv)
-    session.ensure_analytical_config(kind="cross_section", query_id=q.id)
-    save_session(session, app_dir=tmp_path)
-
-    host = InvestigationHost.__new__(InvestigationHost)
-    host.investigation = inv
-    host.app_dir = tmp_path
-    host._invalid = False
-    host.shell_tabs = ShellTabState()
-    host.shell_tabs.ensure_research_overview()
-    host.labels = {}
-    host.workspace = inv.workspace
-    host.active = ActiveContext(
-        investigation="land-demo",
-        session="land-demo",
-        action=0,
-        workspace=0,
-        project="land-demo",
-    )
-    host.project_id = "land-demo"
-    host.notify = MagicMock()
-    host.refresh_shell_chrome = MagicMock()
-    host.open_child_view = MagicMock()
-    host._session_id = lambda: "land-demo"
-    host.client = MagicMock()
-    host._find_draft_query = MagicMock(return_value=None)
-
-    host._sync_research_analytical_tabs()
-    assert host.shell_tabs.active_id("research") == "research-overview"
-    host._prefer_research_analytical_landing()
-    assert host.shell_tabs.active_id("research") == f"table:q:{q.id}"
+    assert "config_id" not in kwargs
 
 
 def test_assistant_trace_writes_stages(tmp_path: Path):

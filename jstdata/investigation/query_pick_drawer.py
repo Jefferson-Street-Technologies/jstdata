@@ -34,9 +34,9 @@ class _QueryPickRow(ListItem):
     def compose(self) -> ComposeResult:
         kind = "NEW" if self.is_new else "QUERY"
         yield Label(kind, classes="qpick-row-kind")
-        yield Label(self._name, classes="qpick-row-label")
+        yield Label(self._name, classes="qpick-row-label", markup=False)
         if self._detail:
-            yield Label(self._detail, classes="qpick-row-id")
+            yield Label(self._detail, classes="qpick-row-id", markup=False)
 
 
 class QueryPickDrawer(ModalScreen[QueryPickResult]):
@@ -51,20 +51,20 @@ class QueryPickDrawer(ModalScreen[QueryPickResult]):
     #qpick-panel {
         width: 42;
         height: 100%;
-        background: #0e0e0e;
-        border-right: solid #2a2a2a;
+        background: $surface;
+        border-right: solid $border;
         padding: 1 1;
     }
 
     #qpick-title {
         text-style: bold;
-        color: #e5e5e5;
+        color: $foreground;
         height: 1;
         margin-bottom: 0;
     }
 
     #qpick-subtitle {
-        color: #737373;
+        color: $foreground-muted;
         height: 2;
         margin-bottom: 1;
     }
@@ -82,27 +82,27 @@ class QueryPickDrawer(ModalScreen[QueryPickResult]):
         width: 100%;
         padding: 1 1;
         overflow: hidden;
-        border-left: solid #111111;
+        border-left: solid $surface;
     }
 
     _QueryPickRow:hover,
     _QueryPickRow.-highlighted,
     _QueryPickRow.--highlight {
-        background: #161616;
-        border-left: solid #86efac;
+        background: $surface-active;
+        border-left: solid $primary;
     }
 
     .qpick-row-kind {
         width: 100%;
         height: 1;
-        color: #888;
+        color: $foreground-muted;
         text-style: bold;
     }
 
     .qpick-row-label {
         width: 100%;
         height: 1;
-        color: #f0f0f0;
+        color: $foreground;
         text-style: bold;
         overflow: hidden;
     }
@@ -110,7 +110,7 @@ class QueryPickDrawer(ModalScreen[QueryPickResult]):
     .qpick-row-id {
         width: 100%;
         height: 1;
-        color: #666;
+        color: $foreground-muted;
         overflow: hidden;
     }
 
@@ -121,7 +121,7 @@ class QueryPickDrawer(ModalScreen[QueryPickResult]):
     }
 
     #qpick-hint {
-        color: #888;
+        color: $foreground-muted;
         height: 1;
         margin-top: 1;
     }
@@ -154,7 +154,7 @@ class QueryPickDrawer(ModalScreen[QueryPickResult]):
     def compose(self) -> ComposeResult:
         with Vertical(id="qpick-panel"):
             yield Label("ADD TO QUERY", id="qpick-title")
-            yield Label("", id="qpick-subtitle")
+            yield Label("", id="qpick-subtitle", markup=False)
             yield ListView(id="qpick-list")
             yield Label(
                 "[bold]Enter[/bold] choose  ·  [bold]n[/bold] new  ·  "
@@ -179,18 +179,14 @@ class QueryPickDrawer(ModalScreen[QueryPickResult]):
             _QueryPickRow(
                 query_id=None,
                 name="New query",
-                detail="Create a saved query with this resource",
+                detail="Start a private query with this resource",
                 is_new=True,
             )
         )
-        drafts = [q for q in self.queries if not q.get("in_report")]
-        saved = [q for q in self.queries if q.get("in_report")]
-        for q in drafts + saved:
+        for q in self.queries:
             qid = int(q["id"])
             name = (q.get("name") or "").strip() or f"Query {qid}"
             bits: list[str] = []
-            if not q.get("in_report"):
-                bits.append("draft")
             n_e = len(q.get("entities") or q.get("entity") or [])
             n_m = len(q.get("metrics") or q.get("metric") or [])
             n_s = len(q.get("series") or [])

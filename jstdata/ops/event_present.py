@@ -12,12 +12,14 @@ from datetime import date
 from typing import Any, Literal, Optional, Sequence
 
 EventKind = Literal["search", "explore", "retrieve", "mutate", "remark", "error", "other"]
+HistoryObject = Literal["query", "note"]
 
 _RETRIEVE_OPS = frozenset(
     {
         "query.run",
         "query.inspect",
         "coverage.preview",
+        "table.evaluate",
     }
 )
 
@@ -63,6 +65,8 @@ def actor_display(actor: Optional[str]) -> str:
         return "You"
     if lower == "cli":
         return "CLI"
+    if lower == "assistant":
+        return "Assistant"
     if lower == "agent":
         return "Agent"
     if lower.startswith("agent:"):
@@ -75,11 +79,36 @@ def actor_filter_label(actor_filter: Optional[str]) -> str:
     """Label for the drawer filter chrome (`a` cycle)."""
     if not actor_filter:
         return "All"
-    return {
-        "tui": "You",
-        "cli": "CLI",
-        "agent": "Agent",
-    }.get(actor_filter, actor_filter)
+    return actor_display(actor_filter)
+
+
+def event_objects(event: dict[str, Any]) -> frozenset[HistoryObject]:
+    """Classify object lineage from logged inputs, without loading artifacts.
+
+    An event can touch both objects (e.g. a legacy query remark). Old entries
+    and failed operations remain filterable even if they have no artifact.
+    """
+    op = str(event.get("operation") or "")
+    inputs = event.get("inputs")
+    if not isinstance(inputs, dict):
+        inputs = {}
+    objects: set[HistoryObject] = set()
+    view = inputs.get("view")
+    reference = inputs.get("type") if op == "investigation.add" else None
+    if (
+        op.startswith(("query.", "analytical.", "remark."))
+        or inputs.get("query_id") is not None
+        or (isinstance(view, dict) and view.get("query_id") is not None)
+        or reference == "query"
+    ):
+        objects.add("query")
+    if (
+        op.startswith(("note.", "remark."))
+        or inputs.get("note_id") is not None
+        or reference == "note"
+    ):
+        objects.add("note")
+    return frozenset(objects)
 
 
 def is_retrieve_op(operation: Optional[str]) -> bool:
@@ -286,6 +315,19 @@ def _success_body(
     if op == "query.inspect":
         kind, title, lines, stats, preview = _query_run_body(inputs, artifact_data)
         return kind, "Inspected query data", lines, stats, preview
+    if op == "table.evaluate":
+        return (
+            "retrieve",
+            "Evaluated table",
+            _lines_nonempty(
+                [
+                    _subject_from_inputs(op, inputs, artifact_data),
+                    str(inputs["kind"]).replace("_", " ") if inputs.get("kind") else None,
+                ]
+            ),
+            None,
+            [],
+        )
     if op == "coverage.preview":
         return (
             "retrieve",
@@ -337,6 +379,8 @@ def _success_body(
         return _note_body("Added note", inputs, artifact_data)
     if op == "note.edit":
         return _note_body("Edited note", inputs, artifact_data)
+    if op == "note.remove":
+        return _note_body("Removed note", inputs, artifact_data)
     if op == "session.undo":
         return (
             "mutate",
@@ -429,6 +473,8 @@ def _query_run_body(
     title = "Retrieved economic data" if economic else "Retrieved data"
 
     subject = _query_subject(metrics, entities, series, records, query)
+    if not subject and inputs.get("query_id") is not None:
+        subject = f"Query {inputs['query_id']}"
     lines = _lines_nonempty([subject])
 
     freq = query.get("frequency") or inputs.get("frequency")
@@ -501,11 +547,11 @@ def _query_patch_body(
         lines.insert(0, f"Renamed → {inputs['name']}")
     if inputs.get("frequency") is not None:
         lines.append(f"Frequency {inputs['frequency']}")
-    if not lines:
-        name = None
-        if isinstance(after, dict):
-            name = after.get("name")
-        lines = _lines_nonempty([str(name) if name else "Query updated"])
+    name = after.get("name") if isinstance(after, dict) else None
+    if name:
+        lines.insert(0, str(name))
+    elif inputs.get("query_id") is not None:
+        lines.insert(0, f"Query {inputs['query_id']}")
 
     title = "Expanded query" if adds and not removes else "Updated query"
     return "mutate", title, lines, None, []
@@ -831,6 +877,9 @@ def _subject_from_inputs(
     ):
         if inputs.get(key):
             return _label_or_id(inputs.get(key), artifact_data)
+    for key, label in (("note_id", "Note"), ("query_id", "Query")):
+        if inputs.get(key) is not None:
+            return f"{label} {inputs[key]}"
     return None
 
 

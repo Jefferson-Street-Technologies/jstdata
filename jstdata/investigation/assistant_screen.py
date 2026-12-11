@@ -285,6 +285,28 @@ class AssistantPanel(Vertical):
             self._finish_op(validate_assistant_op(text))
             return
 
+        from ..ops.session_commands import parse_command
+        from .local_llm import validate_assistant_op
+
+        try:
+            parsed = parse_command(text)
+        except ValueError:
+            parsed = None
+        if text.casefold() in {"save view", "save this view", "save this comparison", "save view as note"}:
+            parsed = ("save.view", {})
+        elif text.casefold() in {"publish", "publish investigation"}:
+            parsed = ("publish.preview", {})
+        if parsed:
+            name, inputs = parsed
+            # A natural-language request may happen to start with a command;
+            # only use exact syntax if it supplies a valid typed request.
+            op = validate_assistant_op({"op": name, **inputs})
+            if op.get("op") != "clarify":
+                self.query_one("#asst-input", Input).value = ""
+                self._pending = None
+                self._finish_op(op)
+                return
+
         # Natural language → propose pipeline (search + optional local model).
         if self._propose is None:
             self.query_one("#asst-input", Input).value = ""
@@ -439,11 +461,19 @@ class AssistantPanel(Vertical):
             msg = str(op.get("message", kind)).replace("[", "\\[")
             reply.update(f"[yellow]{msg}[/]")
             return
-        if kind in ("query.propose", "release.propose"):
+        from ..ops.session_commands import COMMANDS
+
+        proposal = kind in {"query.propose", "release.propose"}
+        if proposal or kind == "save.view" or (kind in COMMANDS and COMMANDS[kind].writes):
+            from rich.markup import escape
             from .assistant_propose import format_proposal
 
             self._pending = op
-            reply.update(format_proposal(op))
+            if proposal:
+                reply.update(format_proposal(op))
+            else:
+                fields = " · ".join(f"{key}={value}" for key, value in op.items() if key != "op")
+                reply.update(f"{escape(str(kind))} {escape(fields)}\n[dim]Enter accept · Esc cancel[/]")
             # Focus the input so Enter reaches accept (not TableScreen drill).
             try:
                 inp = self.query_one("#asst-input", Input)

@@ -249,21 +249,8 @@ def test_coach_follows_into_workspace_drawer(tmp_path):
     asyncio.run(run())
 
 
-async def _push_home_hub(app, pilot):
-    """Open the five-destination HomeScreen hub.
-
-    The host lands on ResearchRootScreen since the chart-first shell
-    (bf7e18a), so the hub is pushed explicitly.
-    """
-    from jstdata.investigation.home import HomeScreen
-
-    await app.push_screen(HomeScreen(app.client, app.workspace))
-    await pilot.pause()
-    assert isinstance(app.screen, HomeScreen)
-
-
-def test_queries_destination_highlights_create_row(tmp_path):
-    from textual.widgets import ListView
+def test_research_new_query_opens_search_without_staging(tmp_path):
+    from jstdata.investigation.universal_search import UniversalSearchModal
 
     mark_prompted(tmp_path)
 
@@ -271,15 +258,14 @@ def test_queries_destination_highlights_create_row(tmp_path):
         _, app = _host(tmp_path)
         async with app.run_test() as pilot:
             await pilot.pause()
-            app.workspace.add_metric("gdp")
-            app.workspace.add_entity("france")
-            await _push_home_hub(app, pilot)
-            await pilot.press("5")
+            await pilot.press("N")
             await pilot.pause()
-            assert app.screen.query_one("#home-list", ListView).index == 0
-            await pilot.press("enter")  # "Create from workspace"
-            await pilot.pause(0.5)
-            assert len(app.investigation.queries) == 1
+            assert isinstance(app.screen, UniversalSearchModal)
+            assert app.screen.context == "new_query"
+            assert not app.investigation.queries
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not app.investigation.queries
 
     asyncio.run(run())
 
@@ -359,29 +345,6 @@ def test_tip_bar_shows_and_hides(tmp_path):
             await pilot.press(*"tips", "space", "o", "n", "enter")
             await pilot.pause(0.5)
             assert app._tip_bar is not None and tips_enabled(tmp_path)
-
-    asyncio.run(run())
-
-
-def test_workspace_destination_highlights_first_item(tmp_path):
-    from textual.widgets import ListView
-
-    mark_prompted(tmp_path)
-
-    async def run():
-        _, app = _host(tmp_path)
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            app.workspace.add_metric("gdp")
-            app.workspace.add_entity("france")
-            await _push_home_hub(app, pilot)
-            await pilot.press("4")
-            await pilot.pause()
-            assert app.screen.query_one("#home-list", ListView).index == 1
-            await pilot.press("backspace")  # acts on the highlighted metric
-            await pilot.pause(0.3)
-            assert app.workspace.metric == []
-            assert app.workspace.entity == ["france"]
 
     asyncio.run(run())
 

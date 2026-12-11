@@ -105,12 +105,12 @@ class ReleaseScreen(BaseScreen):
 
     DEFAULT_CSS = """
     #release-body { height: 1fr; padding: 1 3 0 3; }
-    #release-kicker { color: #4ade80; text-style: bold; height: 1; }
-    #release-title { color: #e0e0e0; text-style: bold; height: 1; margin-bottom: 1; }
-    #release-meta { color: #888; height: auto; margin-bottom: 1; }
-    #release-status { color: #888; height: 1; margin-bottom: 1; }
+    #release-kicker { color: $accent; text-style: bold; height: 1; }
+    #release-title { color: $foreground; text-style: bold; height: 1; margin-bottom: 1; }
+    #release-meta { color: $foreground-muted; height: auto; margin-bottom: 1; }
+    #release-status { color: $foreground-muted; height: 1; margin-bottom: 1; }
     #release-header {
-        color: #4ade80;
+        color: $accent;
         text-style: bold;
         height: 1;
         margin-bottom: 1;
@@ -118,7 +118,7 @@ class ReleaseScreen(BaseScreen):
     }
     #release-list {
         height: 1fr;
-        background: #0a0a0a;
+        background: $background;
         padding: 0 0 1 0;
     }
     ReleaseMetricItem {
@@ -128,12 +128,12 @@ class ReleaseScreen(BaseScreen):
         width: 100%;
         padding: 0 2;
         margin: 0 0 1 0;
-        border-left: solid #222;
-        background: #0f0f0f;
+        border-left: solid $border-blurred;
+        background: $surface;
     }
     ListView > ListItem.--highlight {
-        background: #111a14;
-        border-left: solid #4ade80;
+        background: $surface-active;
+        border-left: solid $accent;
     }
     .rel-metric-card {
         width: 100%;
@@ -142,7 +142,7 @@ class ReleaseScreen(BaseScreen):
     }
     .rel-metric-name {
         width: 100%;
-        color: #e0e0e0;
+        color: $foreground;
         text-style: bold;
         height: 1;
         margin-top: 0;
@@ -152,10 +152,10 @@ class ReleaseScreen(BaseScreen):
         height: 1;
         margin-top: 1;
     }
-    .rel-metric-value { width: auto; color: #86efac; height: 1; }
-    .rel-metric-units { width: 1fr; color: #888; height: 1; }
-    ListView > ListItem.--highlight .rel-metric-name { color: #f5f5f5; }
-    ListView > ListItem.--highlight .rel-metric-value { color: #bbf7d0; }
+    .rel-metric-value { width: auto; color: $accent; height: 1; }
+    .rel-metric-units { width: 1fr; color: $foreground-muted; height: 1; }
+    ListView > ListItem.--highlight .rel-metric-name { color: $foreground; }
+    ListView > ListItem.--highlight .rel-metric-value { color: $accent; }
     """
 
     def __init__(
@@ -229,9 +229,9 @@ class ReleaseScreen(BaseScreen):
         self.query_one("#release-list", ListView).focus()
 
     def footer_action_keys(self) -> list[str]:
-        keys = ["[bold #e0e0e0]r[/] [#888]load[/]"]
+        keys = ["[bold]r[/] [dim]load[/]"]
         if self._loaded:
-            keys.append("[bold #e0e0e0]j[/]/[bold #e0e0e0]k[/] [#888]move[/]")
+            keys.append("[bold]j[/]/[bold]k[/] [dim]move[/]")
         return keys
 
     def bug_report_snapshot(self) -> dict[str, Any]:
