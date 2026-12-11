@@ -135,6 +135,14 @@ def test_resolve_population_from_query():
     assert pop2.metric == ["cpi"]
     assert pop2.entity == ["japan"]
 
+    # frequency lives on Population, not ResearchContext — conversion must not
+    # pass it through (regression: TableScreen mount TypeError on accept).
+    pop_mm.frequency = "Quarterly"
+    ctx = pop_mm.to_research_context()
+    assert ctx.metric == ["gdp", "cpi"]
+    assert ctx.entity == ["united-states"]
+    assert not hasattr(ctx, "frequency") or "frequency" not in ctx.__dataclass_fields__
+
 
 def test_analytical_config_kind_constraints():
     with pytest.raises(InvestigationError, match="time_series"):

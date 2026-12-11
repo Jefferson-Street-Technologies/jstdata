@@ -205,6 +205,51 @@ def test_assistant_panel_does_not_shadow_textual_context():
     assert panel._assistant_context["session_id"] == "s1"
 
 
+def test_assistant_retry_reruns_last_utterance(tmp_path: Path):
+    """Ctrl+R should re-run the previous ask via the propose pipeline."""
+    import asyncio
+
+    from jstdata.investigation.assistant_screen import AssistantPanel
+    from textual.app import App
+    from textual.widgets import Input, Static
+
+    calls: list[str] = []
+
+    class _Host(App):
+        def compose(self):
+            yield AssistantPanel()
+
+    async def run():
+        app = _Host()
+        async with app.run_test(size=(80, 24)) as pilot:
+            panel = app.query_one(AssistantPanel)
+
+            def _propose(text, on_progress, should_cancel):
+                calls.append(text)
+                on_progress(f"got {text}")
+                return {
+                    "op": "clarify",
+                    "message": f"heard {text}",
+                }
+
+            panel.open_panel(propose=_propose, app_dir=tmp_path)
+            await pilot.pause(0.05)
+            inp = panel.query_one("#asst-input", Input)
+            inp.value = "air products"
+            await pilot.press("enter")
+            await pilot.pause(0.25)
+            assert calls == ["air products"]
+            assert panel._last_utterance == "air products"
+            reply = panel.query_one("#asst-reply", Static)
+            assert "heard air products" in str(reply.render())
+
+            await pilot.press("ctrl+r")
+            await pilot.pause(0.25)
+            assert calls == ["air products", "air products"]
+
+    asyncio.run(run())
+
+
 def test_llama_cli_invocation_is_captive(monkeypatch, tmp_path: Path):
     """llama-cli must not inherit the TUI tty or enter interactive chat."""
     import io

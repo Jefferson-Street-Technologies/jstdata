@@ -131,12 +131,13 @@ class Population:
         return not (self.metric or self.entity or self.series)
 
     def to_research_context(self) -> ResearchContext:
+        # ResearchContext has no frequency field — that stays on Query /
+        # AnalyticalConfig / Population for /query and compatibility checks.
         return ResearchContext(
             metric=list(self.metric),
             entity=list(self.entity),
             series=list(self.series),
             taxonomy=self.taxonomy,
-            frequency=self.frequency,
         )
 
 

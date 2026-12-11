@@ -2762,8 +2762,13 @@ class InvestigationHost(App):
         metric_ids: list[str],
         entity_ids: list[str],
         name: str | None = None,
+        kind: str | None = None,
     ) -> None:
-        """Create a named/saved query for metric×entity and open time_series."""
+        """Create a named/saved query for metric×entity and open a Research table.
+
+        Default kind is ``time_series`` for one metric, ``multi_metric`` when
+        several metrics share one (or more) entities.
+        """
         from .session_store import save_session
 
         if self._invalid or not self.investigation:
@@ -2775,6 +2780,9 @@ class InvestigationHost(App):
                 severity="warning",
             )
             return
+        table_kind = kind or (
+            "multi_metric" if len(metric_ids) > 1 else "time_series"
+        )
         try:
             from .naming import suggest_query_name
 
@@ -2806,7 +2814,7 @@ class InvestigationHost(App):
                 session.apply_investigation(self.investigation)
                 save_session(session, app_dir=self.app_dir)
             self.open_research_table_tab(
-                kind="time_series",
+                kind=table_kind,
                 query_id=query.id,
             )
             self.notify(f"Research table from {auto_name or query.id}")
@@ -4739,17 +4747,13 @@ class InvestigationHost(App):
             if rid and lab:
                 self.remember_label(str(rid), str(lab))
         title = (op.get("title") or "").strip() or None
+        kind = "multi_metric" if len(metrics) > 1 else "time_series"
         self.open_research_from_pair(
             metric_ids=metrics,
             entity_ids=entities,
             name=title,
+            kind=kind,
         )
-        kind = "multi_metric" if len(metrics) > 1 else "time_series"
-        # open_research_from_pair already opens time_series; reopen if multi.
-        if kind == "multi_metric" and self.investigation is not None:
-            # Find the query we just added (highest id matching name/metrics).
-            qid = max(self.investigation.queries)
-            self.open_research_table_tab(kind="multi_metric", query_id=qid)
         return f"Opened query ({len(metrics)} metrics × {len(entities)} entities)"
 
     def _accept_release_propose(self, op: dict) -> str:

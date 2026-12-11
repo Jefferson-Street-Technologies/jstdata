@@ -23,7 +23,7 @@ from ..debug_log import debug_exception, debug_log
 
 
 class AssistantInput(Input):
-    """Input that forwards ``:`` to the host colon-cycle (palette)."""
+    """Input that forwards ``:`` / Ctrl+R to the assistant panel."""
 
     def on_key(self, event: events.Key) -> None:
         if event.key == "colon":
@@ -32,6 +32,14 @@ class AssistantInput(Input):
             cycle = getattr(self.app, "action_colon_cycle", None)
             if callable(cycle):
                 cycle()
+            return
+        if event.key == "ctrl+r":
+            event.prevent_default()
+            event.stop()
+            panel = self.parent
+            retry = getattr(panel, "action_retry", None)
+            if callable(retry):
+                retry()
             return
 
 
@@ -86,6 +94,7 @@ class AssistantPanel(Vertical):
     BINDINGS = [
         Binding("escape", "close", "Close", show=False, priority=True),
         Binding("colon", "cycle_palette", "Commands", show=False, priority=True),
+        Binding("ctrl+r", "retry", "Retry", show=False, priority=True),
     ]
 
     class Closed(Message):
@@ -112,6 +121,7 @@ class AssistantPanel(Vertical):
         self._stream_buf = ""
         self._pending: Optional[dict[str, Any]] = None
         self._progress_lines: list[str] = []
+        self._last_utterance: str = ""
 
     @property
     def is_open(self) -> bool:
@@ -121,7 +131,7 @@ class AssistantPanel(Vertical):
         with Horizontal(id="asst-title-row"):
             yield Label("Assistant", id="asst-title")
             yield Label(
-                "Enter send/accept · : commands · Esc close",
+                "Enter send/accept · Ctrl+R retry · : commands · Esc close",
                 id="asst-keys",
             )
         yield Static("", id="asst-reply", markup=True)
@@ -185,6 +195,23 @@ class AssistantPanel(Vertical):
         self.close_panel()
         self.post_message(self.CyclePalette())
 
+    def action_retry(self) -> None:
+        """Re-run the last natural-language / JSON ask (Ctrl+R)."""
+        reply = self.query_one("#asst-reply", Static)
+        if self._busy:
+            reply.update("[yellow]Still working… Esc cancels.[/]")
+            return
+        text = (self._last_utterance or "").strip()
+        if not text:
+            # Fall back to whatever is currently typed.
+            text = self.query_one("#asst-input", Input).value.strip()
+        if not text:
+            reply.update("[dim]Nothing to retry yet — send an ask first.[/]")
+            return
+        # Put the ask back in the box so the user can see what is re-running.
+        self.query_one("#asst-input", Input).value = text
+        self._run_utterance(text)
+
     def _status_line(self) -> str:
         try:
             from .local_llm import setup_status
@@ -193,7 +220,8 @@ class AssistantPanel(Vertical):
             if info.get("runtime_ready"):
                 return (
                     "[dim]Ask for a rundown or filing — I'll search, "
-                    "propose metrics×entities or a release, Enter accepts.[/]"
+                    "propose metrics×entities or a release, Enter accepts. "
+                    "Ctrl+R retries the last ask.[/]"
                 )
             return (
                 "[dim]Model not installed — paste JSON ops still work. "
@@ -222,7 +250,7 @@ class AssistantPanel(Vertical):
         if not text:
             if self._pending is not None:
                 reply.update(
-                    "[dim]Enter accept · type a new ask to revise · Esc dismiss[/]"
+                    "[dim]Enter accept · Ctrl+R retry · type to revise · Esc dismiss[/]"
                 )
             else:
                 reply.update("[dim]Type an instruction first.[/]")
@@ -230,6 +258,13 @@ class AssistantPanel(Vertical):
         if self._busy:
             reply.update("[yellow]Still working… Esc cancels.[/]")
             return
+
+        self._run_utterance(text)
+
+    def _run_utterance(self, text: str) -> None:
+        """Execute one ask (fresh submit or Ctrl+R retry)."""
+        reply = self.query_one("#asst-reply", Static)
+        self._last_utterance = text
 
         # Explicit JSON still supported (ops / propose).
         if text.startswith("{"):
