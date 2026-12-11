@@ -164,3 +164,75 @@ def test_hidden_header_input_does_not_block_jump_bindings():
     app = Pilot()
     app.run()
     assert app.ok
+
+
+def test_research_sidebar_compose_has_no_workspace_or_current_query():
+    import inspect
+
+    from jstdata.investigation.shell import widgets as shell_widgets
+    from jstdata.investigation.shell.widgets import ResearchSidebar
+
+    sidebar = ResearchSidebar()
+    assert hasattr(sidebar, "toggle_query_expand")
+    assert hasattr(sidebar, "_expanded_query_ids")
+    assert callable(sidebar.refresh_workspace)
+    # Workspace / CURRENT QUERY blocks removed from compose source.
+    src = inspect.getsource(ResearchSidebar.compose)
+    assert "sidebar-query-list" in src
+    assert "sidebar-ws-list" not in src
+    assert "sidebar-compose-list" not in src
+    assert "CURRENT QUERY" not in src
+    assert "Workspace" not in src
+    # Expandable query row accepts expanded=
+    assert "expanded" in inspect.signature(
+        shell_widgets._SidebarQueryRow.__init__
+    ).parameters
+
+
+def test_research_new_tab_modal_has_no_query_workbench():
+    from jstdata.investigation import research_new_tab as mod
+
+    assert set(mod.ResearchKind.__args__) == {"table", "note"}
+    keys = {b.key for b in mod.ResearchNewTabModal.BINDINGS}
+    assert "q" not in keys
+    assert "2" in keys  # note, not query workbench
+
+
+def test_query_pick_drawer_lists_new_and_existing():
+    from jstdata.investigation.query_pick_drawer import (
+        QueryPickDrawer,
+        _QueryPickRow,
+    )
+
+    drawer = QueryPickDrawer(
+        [
+            {
+                "id": 1,
+                "name": "Air Products",
+                "in_report": True,
+                "empty": False,
+                "entities": [("cik:2969", "Air Products")],
+                "metrics": [("revenues", "Revenues")],
+                "series": [],
+            }
+        ],
+        resource_type="metric",
+        resource_id="revenues",
+        resource_label="Revenues",
+    )
+    assert drawer.resource_id == "revenues"
+    assert any(b.key == "n" for b in drawer.BINDINGS)
+    # Row helpers
+    neu = _QueryPickRow(query_id=None, name="New query", is_new=True)
+    assert neu.is_new is True
+    existing = _QueryPickRow(query_id=1, name="Air Products")
+    assert existing.query_id == 1
+
+
+def test_sidebar_start_jump_refuses_when_collapsed():
+    sidebar = ResearchSidebar()
+    sidebar.sidebar_collapsed = True
+    # Without an app, notify is swallowed; jump must still no-op.
+    sidebar.start_jump("queries")
+    assert sidebar._jump_kind is None
+    assert sidebar.sidebar_collapsed is True

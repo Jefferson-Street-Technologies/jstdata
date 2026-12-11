@@ -16,7 +16,7 @@ from textual.widgets import Input, Label, Static
 from ..ui_primitives import ActionButton
 from .tabs import MAJOR_LABELS, MAJOR_ORDER, MajorTab
 
-JumpKind = Literal["queries", "workspace"]
+JumpKind = Literal["queries", "workspace"]  # workspace jump aliases to queries
 # ("query", query_id) or ("resource", resource_type, resource_id)
 ArmedRemove = Union[tuple[str, int], tuple[str, str, str]]
 
@@ -756,7 +756,10 @@ class _SidebarOverviewRow(Static):
 
 
 class _SidebarQueryRow(Static):
-    """Clickable query row — draft is always the pinned slot; saved sit below."""
+    """Clickable query row — draft is always the pinned slot; saved sit below.
+
+    Chevron toggles nested membership; title click opens analytical Research.
+    """
 
     def __init__(
         self,
@@ -766,18 +769,25 @@ class _SidebarQueryRow(Static):
         draft: bool,
         empty: bool = False,
         active: bool = False,
+        expanded: bool = False,
     ) -> None:
         super().__init__()
         self.query_id = query_id
         self.draft = draft
         self.empty = empty
         self.active = active
+        self.expanded = expanded
         self._label = label
         self.jump_index: Optional[int] = None
 
     def compose(self) -> ComposeResult:
         with Horizontal(classes="sidebar-row"):
             yield Label(" ", classes="sidebar-jump-num", markup=True)
+            yield Label(
+                "▾" if self.expanded else "▸",
+                classes="sidebar-q-chevron",
+                markup=False,
+            )
             with Vertical(classes="sidebar-q-body"):
                 if self.draft:
                     yield Label("DRAFT", classes="sidebar-q-kicker")
@@ -803,6 +813,7 @@ class _SidebarQueryRow(Static):
 
     def on_mount(self) -> None:
         self.set_class(self.active, "-active")
+        self.set_class(self.expanded, "-expanded")
         self._paint_jump(None)
 
     def set_jump(self, index: Optional[int]) -> None:
@@ -829,6 +840,25 @@ class _SidebarQueryRow(Static):
             event.stop()
             sidebar.open_query_menu(self.query_id, self._label)
             return
+        # Chevron (or its cell) toggles expand without opening Research.
+        try:
+            chevron = self.query_one(".sidebar-q-chevron", Label)
+            if event.widget is chevron or (
+                hasattr(event, "control") and event.control is chevron
+            ):
+                event.stop()
+                sidebar.toggle_query_expand(self.query_id)
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        # Also treat clicks near the left edge (chevron column) as expand.
+        try:
+            if getattr(event, "x", 10) is not None and int(event.x) <= 5:
+                event.stop()
+                sidebar.toggle_query_expand(self.query_id)
+                return
+        except Exception:  # noqa: BLE001
+            pass
         sidebar.activate_query(self.query_id)
 
 
@@ -1099,6 +1129,12 @@ class ResearchSidebar(Static):
     class NewQuery(Message):
         """User asked to create / focus a draft query."""
 
+    class QueryExpandToggled(Message):
+        def __init__(self, query_id: int, expanded: bool) -> None:
+            self.query_id = query_id
+            self.expanded = expanded
+            super().__init__()
+
     sidebar_collapsed: reactive[bool] = reactive(False)
 
     DEFAULT_CSS = """
@@ -1115,8 +1151,7 @@ class ResearchSidebar(Static):
         border-right: none;
         display: none;
     }
-    ResearchSidebar.-jump-queries #sidebar-queries-kicker,
-    ResearchSidebar.-jump-workspace #sidebar-ws-kicker {
+    ResearchSidebar.-jump-queries #sidebar-queries-kicker {
         color: #fbbf24;
         text-style: bold;
     }
@@ -1127,60 +1162,35 @@ class ResearchSidebar(Static):
         padding: 0 1;
         margin-top: 1;
     }
-    #sidebar-queries-header, #sidebar-ws-header {
+    #sidebar-queries-header {
         height: 1;
         width: 100%;
         padding: 0 1;
         margin-top: 1;
         align: left middle;
     }
-    #sidebar-queries-kicker, #sidebar-ws-kicker, #sidebar-compose-kicker {
+    #sidebar-queries-kicker {
         color: #a0a0a0;
         text-style: bold;
         height: 1;
         width: 1fr;
     }
-    #sidebar-compose-kicker {
-        padding: 0 1;
-        margin-top: 1;
-        color: #86efac;
-        border-top: solid #222;
-        padding-top: 1;
-    }
-    #sidebar-new-query, #sidebar-ws-header ActionButton {
+    #sidebar-new-query {
         height: 1;
     }
     #sidebar-query-list {
-        height: auto;
-        max-height: 40%;
-        background: #0c0c0c;
-        padding: 0 0 0 0;
-    }
-    #sidebar-compose-list {
-        height: auto;
-        max-height: 35%;
-        background: #080808;
-        border-left: solid #27272a;
-        padding: 0 0 0 0;
-        display: none;
-    }
-    ResearchSidebar.-compose-open #sidebar-compose-list {
-        display: block;
-    }
-    ResearchSidebar.-compose-open #sidebar-compose-kicker {
-        display: block;
-    }
-    #sidebar-compose-kicker {
-        display: none;
-    }
-    #sidebar-ws-list {
         height: 1fr;
-        min-height: 6;
         background: #0c0c0c;
         padding: 0 0 0 0;
     }
-    ResearchSidebar.-ws-empty #sidebar-ws-list {
-        min-height: 3;
+    .sidebar-q-chevron {
+        width: 2;
+        height: 1;
+        color: #737373;
+        content-align: center middle;
+    }
+    _SidebarQueryRow.-expanded .sidebar-q-chevron {
+        color: #86efac;
     }
     .sidebar-row {
         height: 100%;
@@ -1317,25 +1327,9 @@ class ResearchSidebar(Static):
         self._active_query_id: Optional[int] = None
         self._overview_active = False
         self._pending_queries: Optional[list[dict[str, Any]]] = None
-        self._pending_workspace: Optional[
-            tuple[
-                list[tuple[str, str]],
-                list[tuple[str, str]],
-                list[tuple[str, str]],
-            ]
-        ] = None
-        self._pending_active: Optional[
-            tuple[
-                list[tuple[str, str]],
-                list[tuple[str, str]],
-                list[tuple[str, str]],
-                Optional[int],
-            ]
-        ] = None
+        self._expanded_query_ids: set[int] = set()
         self._queries_running = False
-        self._workspace_running = False
         self._queries_token = 0
-        self._workspace_token = 0
         self._armed_remove: Optional[ArmedRemove] = None
         self._armed_timer: Optional[Timer] = None
 
@@ -1351,11 +1345,6 @@ class ResearchSidebar(Static):
                 id="sidebar-new-query",
             )
         yield VerticalScroll(id="sidebar-query-list")
-        yield Label("CURRENT QUERY", id="sidebar-compose-kicker")
-        yield VerticalScroll(id="sidebar-compose-list")
-        with Horizontal(id="sidebar-ws-header"):
-            yield Label("Workspace", id="sidebar-ws-kicker")
-        yield VerticalScroll(id="sidebar-ws-list")
 
     def watch_sidebar_collapsed(self, collapsed: bool) -> None:
         self.set_class(collapsed, "-collapsed")
@@ -1364,6 +1353,8 @@ class ResearchSidebar(Static):
         self.cancel_jump()
         self.clear_armed_remove()
         self._overview_active = False
+        # Opening a query expands its membership under the row.
+        self._expanded_query_ids.add(int(query_id))
         try:
             self.query_one("#sidebar-overview", _SidebarOverviewRow).set_active(
                 False
@@ -1371,6 +1362,18 @@ class ResearchSidebar(Static):
         except Exception:  # noqa: BLE001
             pass
         self.post_message(self.QuerySelected(query_id))
+
+    def toggle_query_expand(self, query_id: int) -> None:
+        qid = int(query_id)
+        if qid in self._expanded_query_ids:
+            self._expanded_query_ids.discard(qid)
+            expanded = False
+        else:
+            self._expanded_query_ids.add(qid)
+            expanded = True
+        self._queries_token += 1
+        self.call_later(self._launch_refresh_queries)
+        self.post_message(self.QueryExpandToggled(qid, expanded))
 
     def activate_resource(self, resource_type: str, resource_id: str) -> None:
         self.cancel_jump()
@@ -1474,16 +1477,24 @@ class ResearchSidebar(Static):
 
     def start_jump(self, kind: JumpKind) -> None:
         if self.sidebar_collapsed:
-            self.sidebar_collapsed = False
+            # Queries only render on Research; Data/History keep the sidebar hidden.
+            try:
+                self.app.notify(
+                    "Queries live on the Research tab (R)",
+                    severity="information",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        # Workspace jump retired — both keys jump queries.
+        kind = "queries"
         self._jump_kind = kind
-        self.set_class(kind == "queries", "-jump-queries")
-        self.set_class(kind == "workspace", "-jump-workspace")
+        self.set_class(True, "-jump-queries")
         self._apply_jump_numbers()
         n = len(self._jump_targets)
         if n == 0:
-            label = "queries" if kind == "queries" else "workspace items"
             try:
-                self.app.notify(f"No {label} to jump to", severity="warning")
+                self.app.notify("No queries to jump to", severity="warning")
             except Exception:  # noqa: BLE001
                 pass
             self.cancel_jump()
@@ -1502,12 +1513,8 @@ class ResearchSidebar(Static):
             return False
         self._jump_kind = None
         self.remove_class("-jump-queries")
-        self.remove_class("-jump-workspace")
         for row in self.query("_SidebarQueryRow"):
             if isinstance(row, _SidebarQueryRow):
-                row.set_jump(None)
-        for row in self.query("_SidebarResourceRow"):
-            if isinstance(row, _SidebarResourceRow):
                 row.set_jump(None)
         self._jump_targets = []
         return True
@@ -1522,23 +1529,15 @@ class ResearchSidebar(Static):
                 pass
             return True
         target = self._jump_targets[index - 1]
-        kind = self._jump_kind
         self.cancel_jump()
-        if kind == "queries" and isinstance(target, _SidebarQueryRow):
+        if isinstance(target, _SidebarQueryRow):
             self.post_message(self.QuerySelected(target.query_id))
-        elif kind == "workspace" and isinstance(target, _SidebarResourceRow):
-            self.post_message(
-                self.ResourceSelected(target.resource_type, target.resource_id)
-            )
         return True
 
     def _apply_jump_numbers(self) -> None:
         self._jump_targets = []
         for row in self.query("_SidebarQueryRow"):
             if isinstance(row, _SidebarQueryRow):
-                row.set_jump(None)
-        for row in self.query("_SidebarResourceRow"):
-            if isinstance(row, _SidebarResourceRow):
                 row.set_jump(None)
         if self._jump_kind == "queries":
             rows = [
@@ -1547,14 +1546,6 @@ class ResearchSidebar(Static):
                     "#sidebar-query-list", VerticalScroll
                 ).children
                 if isinstance(r, _SidebarQueryRow)
-            ]
-        elif self._jump_kind == "workspace":
-            rows = [
-                r
-                for r in self.query_one(
-                    "#sidebar-ws-list", VerticalScroll
-                ).children
-                if isinstance(r, _SidebarResourceRow)
             ]
         else:
             return
@@ -1605,6 +1596,35 @@ class ResearchSidebar(Static):
             exit_on_error=False,
         )
 
+    def _append_query_membership(
+        self,
+        widgets: list[Static],
+        q: dict[str, Any],
+    ) -> None:
+        qid = int(q["id"])
+        entities = list(q.get("entities") or [])
+        metrics = list(q.get("metrics") or [])
+        series = list(q.get("series") or [])
+
+        def _kind(
+            title: str, kind: str, rows: list[tuple[str, str]]
+        ) -> None:
+            count = f"{title} ({len(rows)})" if rows else title
+            widgets.append(
+                _SidebarActiveKindHeader(count, kind, query_id=qid)
+            )
+            if not rows:
+                widgets.append(_SidebarActiveEmpty())
+                return
+            for rid, label in rows:
+                widgets.append(
+                    _SidebarActiveItem(kind, rid, label or rid, query_id=qid)
+                )
+
+        _kind("Entities", "entity", entities)
+        _kind("Metrics", "metric", metrics)
+        _kind("Series", "series", series)
+
     async def _refresh_queries_async(self) -> None:
         try:
             while self.is_mounted:
@@ -1616,6 +1636,8 @@ class ResearchSidebar(Static):
                 if self._armed_remove and self._armed_remove[0] == "query":
                     self.clear_armed_remove()
                 active_query_id = self._active_query_id
+                if active_query_id is not None:
+                    self._expanded_query_ids.add(int(active_query_id))
                 listing = self.query_one("#sidebar-query-list", VerticalScroll)
                 await listing.remove_children()
                 if not self.is_mounted:
@@ -1627,35 +1649,32 @@ class ResearchSidebar(Static):
                 drafts.sort(key=lambda q: int(q["id"]))
                 draft = drafts[-1] if drafts else None
                 widgets: list[Static] = []
+
+                def _add_query_block(q: dict[str, Any], *, draft: bool) -> None:
+                    qid = int(q["id"])
+                    label = str(q.get("name") or "")
+                    if not draft and not label:
+                        label = f"Query {qid}"
+                    expanded = qid in self._expanded_query_ids
+                    widgets.append(
+                        _SidebarQueryRow(
+                            qid,
+                            label,
+                            draft=draft,
+                            empty=bool(q.get("empty")) or (draft and not label),
+                            active=active_query_id == qid,
+                            expanded=expanded,
+                        )
+                    )
+                    if expanded:
+                        self._append_query_membership(widgets, q)
+
                 if draft is not None:
-                    label = str(draft.get("name") or "")
-                    widgets.append(
-                        _SidebarQueryRow(
-                            int(draft["id"]),
-                            label,
-                            draft=True,
-                            empty=bool(draft.get("empty")) or not label,
-                            active=active_query_id == draft["id"],
-                        )
-                    )
+                    _add_query_block(draft, draft=True)
                 for q in saved:
-                    label = str(q.get("name") or f"Query {q['id']}")
-                    widgets.append(
-                        _SidebarQueryRow(
-                            int(q["id"]),
-                            label,
-                            draft=False,
-                            active=active_query_id == q["id"],
-                        )
-                    )
+                    _add_query_block(q, draft=False)
                 if widgets:
                     await listing.mount(*widgets)
-                # Size query list to contents (leave room for compose + workspace).
-                try:
-                    rows = len(widgets)
-                    listing.styles.height = max(3, min(rows * 3, 18))
-                except Exception:  # noqa: BLE001
-                    pass
                 if self._jump_kind == "queries":
                     self._apply_jump_numbers()
                 if token == self._queries_token:
@@ -1663,144 +1682,6 @@ class ResearchSidebar(Static):
         finally:
             self._queries_running = False
 
-    def refresh_workspace(
-        self,
-        *,
-        entities: list[tuple[str, str]],
-        metrics: list[tuple[str, str]],
-        series: list[tuple[str, str]],
-        active_entities: Optional[list[tuple[str, str]]] = None,
-        active_metrics: Optional[list[tuple[str, str]]] = None,
-        active_series: Optional[list[tuple[str, str]]] = None,
-        active_query_id: Optional[int] = None,
-    ) -> None:
-        self._pending_workspace = (entities, metrics, series)
-        ae = list(active_entities or [])
-        am = list(active_metrics or [])
-        a_s = list(active_series or [])
-        # Keep compose visible whenever a query is open (even if empty).
-        qid = (
-            int(active_query_id)
-            if active_query_id is not None
-            else self._active_query_id
-        )
-        self._pending_active = (ae, am, a_s, qid) if qid is not None else None
-        self._workspace_token += 1
-        total = len(entities) + len(metrics) + len(series)
-        self.set_class(qid is not None, "-compose-open")
-        if total:
-            kicker = f"Workspace ({total})"
-        else:
-            kicker = "Workspace"
-        self.query_one("#sidebar-ws-kicker", Label).update(kicker)
-        self.set_class(total == 0 and qid is None, "-ws-empty")
-        self.call_later(self._launch_refresh_workspace)
-
-    def _launch_refresh_workspace(self) -> None:
-        if self.app is None or not self.is_mounted:
-            return
-        if getattr(self, "_pending_workspace", None) is None:
-            return
-        if self._workspace_running:
-            return
-        # Guard before scheduling so overlapping call_later can't triple-mount.
-        self._workspace_running = True
-        self.run_worker(
-            self._refresh_workspace_async,
-            exclusive=False,
-            group="sidebar-ws",
-            name="sidebar-ws",
-            exit_on_error=False,
-        )
-
-    async def _refresh_workspace_async(self) -> None:
-        try:
-            while self.is_mounted:
-                token = self._workspace_token
-                pending = getattr(self, "_pending_workspace", None)
-                if pending is None:
-                    return
-                if self._armed_remove and self._armed_remove[0] == "resource":
-                    self.clear_armed_remove()
-                entities, metrics, series = pending
-                active = getattr(self, "_pending_active", None)
-                compose = self.query_one(
-                    "#sidebar-compose-list", VerticalScroll
-                )
-                listing = self.query_one("#sidebar-ws-list", VerticalScroll)
-                await compose.remove_children()
-                await listing.remove_children()
-                if not self.is_mounted:
-                    return
-                if token != self._workspace_token:
-                    continue
-                compose_widgets: list[Static] = []
-                ws_widgets: list[Static] = []
-
-                def _section(
-                    title: str,
-                    rows: list[tuple[str, str]],
-                    kind: str,
-                    into: list[Static],
-                ) -> None:
-                    if not rows:
-                        return
-                    into.append(
-                        _SidebarSectionHeader(f"Collected {title.lower()} ({len(rows)})")
-                    )
-                    for rid, label in rows:
-                        into.append(
-                            _SidebarResourceRow(
-                                kind,
-                                rid,
-                                label or rid,
-                                removable=True,
-                            )
-                        )
-
-                def _active_kind(
-                    title: str,
-                    kind: str,
-                    rows: list[tuple[str, str]],
-                    qid: int,
-                ) -> None:
-                    count = f"{title} ({len(rows)})" if rows else title
-                    compose_widgets.append(
-                        _SidebarActiveKindHeader(count, kind, query_id=qid)
-                    )
-                    if not rows:
-                        compose_widgets.append(_SidebarActiveEmpty())
-                        return
-                    for rid, label in rows:
-                        compose_widgets.append(
-                            _SidebarActiveItem(
-                                kind, rid, label or rid, query_id=qid
-                            )
-                        )
-
-                if active is not None:
-                    ae, am, a_s, qid = active
-                    assert qid is not None
-                    _active_kind("Entities", "entity", ae, int(qid))
-                    _active_kind("Metrics", "metric", am, int(qid))
-                    _active_kind("Series", "series", a_s, int(qid))
-
-                _section("entities", entities, "entity", ws_widgets)
-                _section("metrics", metrics, "metric", ws_widgets)
-                _section("series", series, "series", ws_widgets)
-                if compose_widgets:
-                    await compose.mount(*compose_widgets)
-                    try:
-                        compose.styles.height = max(
-                            4, min(2 + len(compose_widgets), 16)
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                if ws_widgets:
-                    await listing.mount(*ws_widgets)
-                if self._jump_kind == "workspace":
-                    self._apply_jump_numbers()
-                if token == self._workspace_token:
-                    return
-        finally:
-            self._workspace_running = False
+    def refresh_workspace(self, **_kwargs: Any) -> None:
+        """No-op: workspace + CURRENT QUERY blocks removed from the sidebar."""
+        return

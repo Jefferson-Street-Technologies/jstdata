@@ -150,23 +150,79 @@ def _entity_score(query: str, rid: str, label: str) -> tuple[int, int, int, int]
 
 
 def _pick_best_entity(
-    query: str, candidates: list[tuple[str, str]]
+    query: str,
+    candidates: list[tuple[str, str]],
+    *,
+    exclude_ids: Optional[Sequence[str]] = None,
 ) -> Optional[tuple[str, str]]:
-    if not candidates:
+    blocked = {str(x) for x in (exclude_ids or ()) if x}
+    pool = [p for p in candidates if p[0] not in blocked]
+    if not pool:
         return None
     ranked = sorted(
-        candidates,
+        pool,
         key=lambda pair: _entity_score(query, pair[0], pair[1]),
         reverse=True,
     )
     best = ranked[0]
     score = _entity_score(query, best[0], best[1])
     # Require at least one token overlap unless the API only returned one hit.
-    if score[1] < 1 and len(candidates) > 1:
+    if score[1] < 1 and len(pool) > 1:
         # Fall back to first API hit only if nothing overlaps — still return it
         # so the caller can clarify later if needed.
         pass
     return best
+
+
+def rejection_hint(op: dict[str, Any]) -> str:
+    """Short human label for a rejected proposal (``not X`` on retry)."""
+    kind = op.get("op")
+    if kind == "release.propose":
+        return str(op.get("label") or op.get("release_id") or "that release")
+    if kind == "query.propose":
+        labels = op.get("labels") if isinstance(op.get("labels"), dict) else {}
+        entities = [str(e) for e in (op.get("entity") or []) if e]
+        if entities:
+            return ", ".join(str(labels.get(e, e)) for e in entities)
+        title = str(op.get("title") or "").strip()
+        if title:
+            return title
+        return "that query"
+    return str(op.get("op") or "that suggestion")
+
+
+def rejection_bundle(ops: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Accumulate excluded ids + ``not X`` hints from prior proposals."""
+    entity_ids: list[str] = []
+    release_ids: list[str] = []
+    metric_ids: list[str] = []
+    hints: list[str] = []
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        hint = rejection_hint(op)
+        if hint and hint not in hints:
+            hints.append(hint)
+        kind = op.get("op")
+        if kind == "release.propose":
+            rid = str(op.get("release_id") or "").strip()
+            if rid and rid not in release_ids:
+                release_ids.append(rid)
+        elif kind == "query.propose":
+            for eid in op.get("entity") or []:
+                s = str(eid).strip()
+                if s and s not in entity_ids:
+                    entity_ids.append(s)
+            for mid in op.get("metric") or []:
+                s = str(mid).strip()
+                if s and s not in metric_ids:
+                    metric_ids.append(s)
+    return {
+        "entity_ids": entity_ids,
+        "release_ids": release_ids,
+        "metric_ids": metric_ids,
+        "hints": hints,
+    }
 
 
 def _metric_matches_query(query: str, rid: str, label: str) -> bool:
@@ -422,68 +478,141 @@ def propose_from_utterance(
     app_dir=None,
     on_progress: Optional[ProgressFn] = None,
     should_cancel: Optional[CancelFn] = None,
+    reject: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Return ``query.propose``, ``release.propose``, or ``clarify`` / ``unavailable``."""
+    """Return ``query.propose``, ``release.propose``, or ``clarify`` / ``unavailable``.
+
+    ``reject`` (from Ctrl+R) may include ``entity_ids``, ``release_ids``,
+    ``metric_ids``, and ``hints`` (``not X`` labels from prior proposals).
+
+    Stages are written to ``~/.jstdata/logs/assistant.log`` (see
+    :class:`assistant_trace.AssistantTrace`).
+    """
+    from .assistant_trace import AssistantTrace
+
+    trace = AssistantTrace(app_dir=app_dir, utterance=utterance, source="propose")
 
     def progress(msg: str) -> None:
+        trace.stage("progress", message=msg)
         if on_progress:
             on_progress(msg)
 
     def cancelled() -> bool:
         return bool(should_cancel and should_cancel())
 
+    def done(op: dict[str, Any]) -> dict[str, Any]:
+        return trace.finish(op) or op
+
     text = (utterance or "").strip()
     if not text:
-        return {"op": "clarify", "message": "Type what you want to research."}
+        return done({"op": "clarify", "message": "Type what you want to research."})
+
+    reject = dict(reject or {})
+    exclude_entities = {str(x) for x in (reject.get("entity_ids") or []) if x}
+    exclude_releases = {str(x) for x in (reject.get("release_ids") or []) if x}
+    exclude_metrics = {str(x) for x in (reject.get("metric_ids") or []) if x}
+    hints = [str(h) for h in (reject.get("hints") or []) if h]
+    plan_text = text
+    if hints:
+        not_clause = "; ".join(f"not {h}" for h in hints)
+        plan_text = f"{text}\n({not_clause})"
+        progress(f"Avoiding prior pick: {', '.join(hints)}")
+        trace.stage(
+            "reject",
+            hints=hints,
+            entity_ids=sorted(exclude_entities),
+            release_ids=sorted(exclude_releases),
+            metric_ids=sorted(exclude_metrics),
+        )
 
     progress("Planning search…")
     plan: dict[str, Any]
-    if model_available(app_dir=app_dir) and resolve_llama_cli(app_dir=app_dir):
+    use_model = bool(
+        model_available(app_dir=app_dir) and resolve_llama_cli(app_dir=app_dir)
+    )
+    trace.stage(
+        "plan_begin",
+        planner="model" if use_model else "heuristic",
+        plan_text=plan_text[:240],
+    )
+    if use_model:
         planned = complete_free_json(
-            text,
+            plan_text,
             system_prompt=_PLAN_PROMPT,
             app_dir=app_dir,
             max_tokens=180,
         )
+        trace.stage(
+            "plan_model_raw",
+            ok=planned is not None,
+            planned=planned,
+        )
         plan = _pick_plan(planned) if planned else _heuristic_plan(text)
+        if not planned:
+            trace.stage("plan_fallback", reason="model_empty_or_invalid")
     else:
         plan = _heuristic_plan(text)
+    trace.stage("plan", plan=plan)
 
     if cancelled():
-        return {"op": "unavailable", "message": "Cancelled."}
+        return done({"op": "unavailable", "message": "Cancelled."})
 
     if plan.get("kind") == "clarify":
-        return {"op": "clarify", "message": plan.get("message") or "Need more detail."}
+        return done(
+            {"op": "clarify", "message": plan.get("message") or "Need more detail."}
+        )
 
     if plan.get("kind") == "release":
         q = str(plan["release_query"])
         progress(f"Searching releases: {q}…")
         hits = _search_releases(client, q)
+        trace.stage("release_search", query=q, hits=len(hits))
         if cancelled():
-            return {"op": "unavailable", "message": "Cancelled."}
+            return done({"op": "unavailable", "message": "Cancelled."})
         if not hits:
             # Fall back: entity search → company filings via /query release_ids.
             progress(f"No release hit — trying entities for {q!r}…")
             ents = _search_entities(client, q, app_dir=app_dir, limit=5)
-            best = _pick_best_entity(q, ents) if ents else None
+            best = (
+                _pick_best_entity(q, ents, exclude_ids=exclude_entities)
+                if ents
+                else None
+            )
             if best:
                 progress(f"Entity candidates: {best[1]}")
                 hits = _releases_for_entity(client, best[0], progress=progress)
+                trace.stage(
+                    "release_via_entity",
+                    entity_id=best[0],
+                    entity_label=best[1],
+                    hits=len(hits),
+                )
+        hits = [(rid, lab) for rid, lab in hits if rid not in exclude_releases]
         if not hits:
-            return {
-                "op": "clarify",
-                "message": f"No release matched {q!r}. Try a company name + filing type.",
-            }
+            avoided = (
+                f" (skipped prior: {', '.join(hints)})" if hints else ""
+            )
+            return done(
+                {
+                    "op": "clarify",
+                    "message": (
+                        f"No release matched {q!r}{avoided}. "
+                        "Try a company name + filing type."
+                    ),
+                }
+            )
         progress(f"Found {len(hits)} release(s); picking…")
         rid = hits[0][0]
         label = hits[0][1]
         progress(f"Propose release: {label}")
-        return {
-            "op": "release.propose",
-            "release_id": rid,
-            "label": label,
-            "title": plan.get("title") or label,
-        }
+        return done(
+            {
+                "op": "release.propose",
+                "release_id": rid,
+                "label": label,
+                "title": plan.get("title") or label,
+            }
+        )
 
     # query path
     entity_q = str(plan["entity_query"])
@@ -493,22 +622,34 @@ def propose_from_utterance(
     heur_entity = _heuristic_plan(text)["entity_query"]
     if heur_entity and heur_entity.lower() != entity_q.lower():
         search_phrases.append(str(heur_entity))
+    trace.stage(
+        "entity_search_begin",
+        phrases=search_phrases,
+        metric_queries=metric_queries,
+    )
 
     entities: list[tuple[str, str]] = []
     for phrase in search_phrases:
         progress(f"Searching entities: {phrase}…")
         found = _search_entities(client, phrase, app_dir=app_dir)
+        trace.stage(
+            "entity_search",
+            phrase=phrase,
+            hits=[(rid, lab) for rid, lab in found[:8]],
+        )
         for pair in found:
             if pair not in entities:
                 entities.append(pair)
         if cancelled():
-            return {"op": "unavailable", "message": "Cancelled."}
+            return done({"op": "unavailable", "message": "Cancelled."})
 
     if not entities:
-        return {
-            "op": "clarify",
-            "message": f"No entity matched {entity_q!r}. Try a clearer name.",
-        }
+        return done(
+            {
+                "op": "clarify",
+                "message": f"No entity matched {entity_q!r}. Try a clearer name.",
+            }
+        )
 
     # Rank against the richest phrase (usually the full company name).
     rank_q = max(search_phrases, key=lambda s: len(_tokens(s))) or entity_q
@@ -516,14 +657,29 @@ def propose_from_utterance(
         "Entities: "
         + ", ".join(f"{lab} ({rid})" for rid, lab in entities[:4])
     )
-    picked = _pick_best_entity(rank_q, entities)
+    picked = _pick_best_entity(
+        rank_q, entities, exclude_ids=exclude_entities
+    )
     if picked is None:
-        return {
-            "op": "clarify",
-            "message": f"No entity matched {entity_q!r}. Try a clearer name.",
-        }
+        avoided = f" (not {', '.join(hints)})" if hints else ""
+        return done(
+            {
+                "op": "clarify",
+                "message": (
+                    f"No other entity matched {entity_q!r}{avoided}. "
+                    "Try a clearer name."
+                ),
+            }
+        )
     entity_id, entity_label = picked
     progress(f"Using entity {entity_label} ({entity_id})")
+    trace.stage(
+        "entity_pick",
+        entity_id=entity_id,
+        entity_label=entity_label,
+        rank_q=rank_q,
+        candidates=len(entities),
+    )
 
     if not metric_queries:
         metric_queries = (
@@ -541,6 +697,7 @@ def propose_from_utterance(
         metric_queries = ["daily close price", "share price"] + [
             m for m in metric_queries if "price" not in m.lower()
         ]
+    trace.stage("metric_queries", metric_queries=metric_queries)
 
     # For yfinance daily prices, prefer the security ticker when available.
     query_entities = [entity_id]
@@ -550,6 +707,7 @@ def propose_from_utterance(
         if ticker_id and ticker_id not in query_entities:
             query_entities.append(ticker_id)
             progress(f"Linked security {ticker_id}")
+            trace.stage("ticker_link", ticker_id=ticker_id)
 
     metrics: list[str] = []
     labels: dict[str, str] = {entity_id: entity_label}
@@ -558,17 +716,20 @@ def propose_from_utterance(
 
     for mq in metric_queries:
         if cancelled():
-            return {"op": "unavailable", "message": "Cancelled."}
+            return done({"op": "unavailable", "message": "Cancelled."})
         progress(f"Searching metrics: {mq}…")
         hits = _search_metrics(
             client, mq, entity=[entity_id], app_dir=app_dir
         )
+        scoped = True
         if not hits:
             # Scoped search returned nothing matching the phrase — try unscoped,
             # then require coverage on this entity (or its ticker).
             hits = _search_metrics(client, mq, app_dir=app_dir)
+            scoped = False
         if not hits:
             progress(f"  no hit for {mq!r}")
+            trace.stage("metric_miss", query=mq, scoped=scoped)
             continue
         chosen: Optional[tuple[str, str]] = None
         for mid, mlab in hits:
@@ -582,21 +743,39 @@ def propose_from_utterance(
                 chosen = hits[0]
             else:
                 progress(f"  skip {hits[0][1]} — no coverage for {entity_label}")
+                trace.stage(
+                    "metric_no_coverage",
+                    query=mq,
+                    first=hits[0][0],
+                    scoped=scoped,
+                )
                 continue
         mid, mlab = chosen
+        if mid in exclude_metrics:
+            progress(f"  skip {mlab} — rejected on prior try")
+            continue
         if mid not in metrics:
             metrics.append(mid)
             labels[mid] = mlab
             progress(f"  + {mlab} ({mid})")
+            trace.stage(
+                "metric_pick",
+                query=mq,
+                metric_id=mid,
+                label=mlab,
+                scoped=scoped,
+            )
 
     if not metrics:
-        return {
-            "op": "clarify",
-            "message": (
-                f"Found entity {entity_label}, but no metrics for "
-                f"{', '.join(metric_queries)}. Try different themes."
-            ),
-        }
+        return done(
+            {
+                "op": "clarify",
+                "message": (
+                    f"Found entity {entity_label}, but no metrics for "
+                    f"{', '.join(metric_queries)}. Try different themes."
+                ),
+            }
+        )
 
     # Prefer ticker entity for daily price metrics so /query returns yfinance series.
     final_entities = [entity_id]
@@ -606,13 +785,15 @@ def propose_from_utterance(
 
     title = str(plan.get("title") or f"{entity_label} research").strip()
     progress(f"Ready — {len(metrics)} metric(s) × {entity_label}")
-    return {
-        "op": "query.propose",
-        "title": title,
-        "metric": metrics,
-        "entity": final_entities,
-        "labels": labels,
-    }
+    return done(
+        {
+            "op": "query.propose",
+            "title": title,
+            "metric": metrics,
+            "entity": final_entities,
+            "labels": labels,
+        }
+    )
 
 
 def _releases_for_entity(
@@ -656,7 +837,7 @@ def format_proposal(op: dict[str, Any]) -> str:
         return (
             f"[bold]Propose release[/]\n{label}\n"
             f"[dim]id={op.get('release_id')}[/]\n"
-            "[green]Enter accept[/] · type to revise · Esc dismiss"
+            "[green]Enter accept[/] · Ctrl+R skip this · type to revise · Esc dismiss"
         )
     if kind == "query.propose":
         labels = op.get("labels") or {}
@@ -671,6 +852,6 @@ def format_proposal(op: dict[str, Any]) -> str:
             f"[bold]Propose query[/] {title}\n"
             f"entities: {e_lines}\n"
             f"metrics: {m_lines}\n"
-            "[green]Enter accept[/] · type to revise · Esc dismiss"
+            "[green]Enter accept[/] · Ctrl+R skip this · type to revise · Esc dismiss"
         )
     return str(op)

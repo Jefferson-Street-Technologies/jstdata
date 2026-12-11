@@ -324,3 +324,46 @@ def test_note_observation_cites_round_trip(tmp_path: Path):
     assert asserts[0].from_ == "2016-01-01"
     assert asserts[1].metric == "gdp"
     assert asserts[1].entity == "egypt"
+
+
+def test_ensure_analytical_config_reuses_query_kind(tmp_path: Path):
+    create_investigation(
+        "ac-reuse",
+        title="Reuse",
+        app_dir=tmp_path,
+        activate=True,
+        open_tui=False,
+    )
+    session = load_session("ac-reuse", app_dir=tmp_path)
+    session.queries[1] = Query(
+        id=1,
+        name="GDP",
+        metric=["gdp"],
+        entity=["united-states"],
+    )
+    first = session.ensure_analytical_config(
+        kind="time_series", query_id=1
+    )
+    second = session.ensure_analytical_config(
+        kind="time_series", query_id=1
+    )
+    assert first.id == second.id
+    other = session.ensure_analytical_config(
+        kind="cross_section", query_id=1
+    )
+    assert other.id != first.id
+    assert other.kind == "cross_section"
+
+
+def test_default_analytical_kind_for_query():
+    from jstdata.investigation.host import InvestigationHost
+
+    ts = Query(id=1, metric=["gdp"], entity=["usa"])
+    assert InvestigationHost.default_analytical_kind_for_query(ts) == "time_series"
+    mm = Query(id=2, metric=["gdp", "cpi"], entity=["usa"])
+    assert InvestigationHost.default_analytical_kind_for_query(mm) == "multi_metric"
+    cs = Query(id=3, metric=["gdp", "cpi"], entity=["usa", "china"])
+    # Many metrics still prefer multi_metric over CS.
+    assert InvestigationHost.default_analytical_kind_for_query(cs) == "multi_metric"
+    empty = Query(id=4)
+    assert InvestigationHost.default_analytical_kind_for_query(empty) == "cross_section"

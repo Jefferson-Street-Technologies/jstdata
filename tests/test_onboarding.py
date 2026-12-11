@@ -294,11 +294,13 @@ def test_tip_for_follows_screen_destination_and_focus():
     assert 'Press "Space" to collect' in tip_for(
         CoachSnapshot(screen="HomeScreen", home_dest="search")
     )
-    assert "Chart/Table" in tip_for(CoachSnapshot(screen="QueryScreen"))
-    assert "Legend chips" in tip_for(CoachSnapshot(screen="QueryScreen"))
+    assert "Research tables" in tip_for(CoachSnapshot(screen="QueryScreen"))
+    assert "TS/CS/MM" in tip_for(CoachSnapshot(screen="QueryScreen"))
     assert '"Esc" to leave the box' in tip_for(
         CoachSnapshot(screen="QueryScreen", focus_in_input=True)
     )
+    assert "CS/TS/MM" in tip_for(CoachSnapshot(screen="TableScreen"))
+
     assert 'Press "/" to search' in tip_for(CoachSnapshot(screen="SomethingNew"))
     for text in (
         tip_for(CoachSnapshot(screen=s, home_dest=d))
@@ -398,20 +400,19 @@ def test_tips_nudge_the_next_thing_to_collect():
     metric_only = tip_for(CoachSnapshot(metrics=("m",), **search))
     assert "Next, add the companies or countries" in metric_only
     both = dict(metrics=("m",), entities=("a",))
-    # "c" only works on the Workspace / Queries destinations; say how to get there.
     ws = tip_for(CoachSnapshot(screen="HomeScreen", home_dest="workspace", **both))
     assert 'Press "c"' in ws
     in_search = tip_for(CoachSnapshot(**both, **search))
-    assert 'Keep adding with "Space"' in in_search and '"2" for Workspace' in in_search
+    assert 'Keep adding with "Space"' in in_search and '"Q" for Queries' in in_search
     menu_ready = tip_for(CoachSnapshot(screen="HomeScreen", **both))
-    assert 'Press "2" to review the workspace' in menu_ready
+    assert 'Press "Q"' in menu_ready and "Queries" in menu_ready
     # Query already saved: back to the destination tip.
     done = tip_for(
         CoachSnapshot(screen="HomeScreen", metrics=("m",), entities=("a",), query_count=1)
     )
     assert '"c"' not in done
     # Detail views keep their own tip; typing still wins everywhere.
-    assert "Chart/Table" in tip_for(
+    assert "Research tables" in tip_for(
         CoachSnapshot(screen="QueryScreen", entities=("a", "b"))
     )
     assert "typing" in tip_for(

@@ -108,12 +108,7 @@ class AssistantPanel(Vertical):
         # NOT self._context — reserved by Textual MessagePump.
         self._assistant_context: dict[str, Any] = {}
         self._dispatch: Optional[Callable[[dict[str, Any]], str]] = None
-        self._propose: Optional[
-            Callable[
-                [str, Callable[[str], None], Callable[[], bool]],
-                dict[str, Any],
-            ]
-        ] = None
+        self._propose: Optional[Callable[..., dict[str, Any]]] = None
         self._app_dir: Any = None
         self._busy = False
         self._thread: threading.Thread | None = None
@@ -122,6 +117,8 @@ class AssistantPanel(Vertical):
         self._pending: Optional[dict[str, Any]] = None
         self._progress_lines: list[str] = []
         self._last_utterance: str = ""
+        # Prior proposals rejected via Ctrl+R → fed back as ``not X``.
+        self._rejected: list[dict[str, Any]] = []
 
     @property
     def is_open(self) -> bool:
@@ -147,12 +144,7 @@ class AssistantPanel(Vertical):
         *,
         context: Optional[dict[str, Any]] = None,
         dispatch: Optional[Callable[[dict[str, Any]], str]] = None,
-        propose: Optional[
-            Callable[
-                [str, Callable[[str], None], Callable[[], bool]],
-                dict[str, Any],
-            ]
-        ] = None,
+        propose: Optional[Callable[..., dict[str, Any]]] = None,
         app_dir: Optional[Any] = None,
     ) -> None:
         self._assistant_context = dict(context or {})
@@ -161,6 +153,7 @@ class AssistantPanel(Vertical):
         self._app_dir = app_dir
         self._cancel.clear()
         self._pending = None
+        self._rejected = []
         self.add_class("-open")
         try:
             status = self._status_line()
@@ -196,7 +189,7 @@ class AssistantPanel(Vertical):
         self.post_message(self.CyclePalette())
 
     def action_retry(self) -> None:
-        """Re-run the last natural-language / JSON ask (Ctrl+R)."""
+        """Re-run the last ask, excluding the last proposal as ``not X``."""
         reply = self.query_one("#asst-reply", Static)
         if self._busy:
             reply.update("[yellow]Still working… Esc cancels.[/]")
@@ -208,9 +201,24 @@ class AssistantPanel(Vertical):
         if not text:
             reply.update("[dim]Nothing to retry yet — send an ask first.[/]")
             return
+        # Remember the pending/last proposal so the next run avoids it.
+        rejected = self._pending
+        if rejected is not None and rejected.get("op") in {
+            "query.propose",
+            "release.propose",
+        }:
+            self._rejected.append(dict(rejected))
+            from .assistant_trace import AssistantTrace
+
+            tr = AssistantTrace(
+                app_dir=self._app_dir,
+                utterance=text,
+                source="retry",
+            )
+            tr.stage("retry_reject", rejected=rejected)
         # Put the ask back in the box so the user can see what is re-running.
         self.query_one("#asst-input", Input).value = text
-        self._run_utterance(text)
+        self._run_utterance(text, retry=True)
 
     def _status_line(self) -> str:
         try:
@@ -221,7 +229,7 @@ class AssistantPanel(Vertical):
                 return (
                     "[dim]Ask for a rundown or filing — I'll search, "
                     "propose metrics×entities or a release, Enter accepts. "
-                    "Ctrl+R retries the last ask.[/]"
+                    "Ctrl+R retries and skips the last suggestion.[/]"
                 )
             return (
                 "[dim]Model not installed — paste JSON ops still work. "
@@ -259,9 +267,11 @@ class AssistantPanel(Vertical):
             reply.update("[yellow]Still working… Esc cancels.[/]")
             return
 
+        # Fresh typed ask — drop prior Ctrl+R exclusions.
+        self._rejected = []
         self._run_utterance(text)
 
-    def _run_utterance(self, text: str) -> None:
+    def _run_utterance(self, text: str, *, retry: bool = False) -> None:
         """Execute one ask (fresh submit or Ctrl+R retry)."""
         reply = self.query_one("#asst-reply", Static)
         self._last_utterance = text
@@ -286,13 +296,24 @@ class AssistantPanel(Vertical):
             )
             return
 
+        reject = None
+        if retry and self._rejected:
+            from .assistant_propose import rejection_bundle
+
+            reject = rejection_bundle(self._rejected)
+
         self._busy = True
         self._cancel.clear()
         self._pending = None
         self._progress_lines = []
         self.query_one("#asst-input", Input).value = ""
-        reply.update("[dim]Starting…[/]")
+        if reject and reject.get("hints"):
+            not_bits = "; ".join(f"not {h}" for h in reject["hints"])
+            reply.update(f"[dim]Retrying ({not_bits})…[/]")
+        else:
+            reply.update("[dim]Starting…[/]")
         user_text = text
+        reject_payload = reject
 
         def _work() -> None:
             debug_log("AssistantPanel.propose start", app_dir=self._app_dir)
@@ -302,7 +323,27 @@ class AssistantPanel(Vertical):
                     user_text,
                     lambda msg: self.app.call_from_thread(self._on_progress, msg),
                     lambda: self._cancel.is_set(),
+                    reject_payload,
                 )
+            except TypeError:
+                # Older host callbacks that only take (text, progress, cancel).
+                try:
+                    assert self._propose is not None
+                    op = self._propose(
+                        user_text,
+                        lambda msg: self.app.call_from_thread(
+                            self._on_progress, msg
+                        ),
+                        lambda: self._cancel.is_set(),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    debug_exception(
+                        "AssistantPanel.propose failed",
+                        exc,
+                        app_dir=self._app_dir,
+                    )
+                    self.app.call_from_thread(self._on_fail, str(exc))
+                    return
             except Exception as exc:  # noqa: BLE001
                 debug_exception(
                     "AssistantPanel.propose failed",
@@ -354,11 +395,21 @@ class AssistantPanel(Vertical):
         self._finish_op(op)
 
     def _accept_pending(self) -> None:
+        from .assistant_trace import AssistantTrace
+
         op = self._pending
         self._pending = None
+        self._rejected = []
         if op is None:
             return
+        trace = AssistantTrace(
+            app_dir=self._app_dir,
+            utterance=self._last_utterance,
+            source="accept",
+        )
+        trace.stage("accept_begin", op=op.get("op"), payload=op)
         if self._dispatch is None:
+            trace.stage("accept_fail", reason="no_dispatch")
             self.query_one("#asst-reply", Static).update(
                 f"[dim]No dispatch:[/] {op}"
             )
@@ -371,8 +422,11 @@ class AssistantPanel(Vertical):
                 exc,
                 app_dir=self._app_dir,
             )
+            trace.stage("accept_fail", error=str(exc))
             self.query_one("#asst-reply", Static).update(f"[red]{exc}[/]")
             return
+        trace.stage("accept_ok", message=str(message)[:200])
+        trace.finish({"op": op.get("op"), "message": message})
         safe = str(message).replace("[", "\\[")
         self.query_one("#asst-reply", Static).update(
             f"[green]{safe}[/]\n[dim]op={op.get('op')}[/]"
@@ -390,6 +444,12 @@ class AssistantPanel(Vertical):
 
             self._pending = op
             reply.update(format_proposal(op))
+            # Focus the input so Enter reaches accept (not TableScreen drill).
+            try:
+                inp = self.query_one("#asst-input", Input)
+                inp.focus()
+            except Exception:  # noqa: BLE001
+                pass
             return
         # Immediate ops (legacy JSON path).
         if self._dispatch is None:

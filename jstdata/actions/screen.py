@@ -45,10 +45,10 @@ class BaseScreen(Screen):
         Binding("T", "shell_tab_jump", "Jump tabs", show=False),
         # Shift+X — lowercase x is chart series toggle on QueryScreen.
         Binding("X", "shell_remove", "Remove tile", show=False),
-        # Shift+Q — plain q quits at the host. w opens workspace jump.
+        # Shift+Q — plain q quits at the host. w also jumps queries.
         Binding("Q", "sidebar_jump_queries", "Jump queries", show=False),
-        Binding("w", "sidebar_jump_workspace", "Jump workspace", show=False),
-        Binding("W", "sidebar_jump_workspace", "Jump workspace", show=False),
+        Binding("w", "sidebar_jump_queries", "Jump queries", show=False),
+        Binding("W", "sidebar_jump_queries", "Jump queries", show=False),
         Binding("1", "sidebar_digit_1", "Jump pick 1", show=False),
         Binding("2", "sidebar_digit_2", "Jump pick 2", show=False),
         Binding("3", "sidebar_digit_3", "Jump pick 3", show=False),
@@ -64,6 +64,15 @@ class BaseScreen(Screen):
         # Screen-level Esc so jump/bug cancel isn't lost when the host
         # binding is shadowed (check_action used to disable this key).
         Binding("escape", "shell_escape", "Back", show=False),
+        # Win over TableScreen/QueryScreen ``enter``/confirm while a proposal
+        # is pending (otherwise drill steals Enter → "No row highlighted").
+        Binding(
+            "enter",
+            "assistant_accept",
+            "Accept assistant",
+            show=False,
+            priority=True,
+        ),
     ]
 
     DEFAULT_CSS = """
@@ -452,11 +461,40 @@ class BaseScreen(Screen):
             node = node.parent
         return False
 
+    def _assistant_panel(self) -> AssistantPanel | None:
+        try:
+            return self.query_one("#assistant-panel", AssistantPanel)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _assistant_has_pending(self) -> bool:
+        panel = self._assistant_panel()
+        return bool(
+            panel is not None
+            and panel.is_open
+            and getattr(panel, "_pending", None) is not None
+        )
+
+    def action_assistant_accept(self) -> None:
+        """Enter while a proposal is pending — accept instead of drill."""
+        panel = self._assistant_panel()
+        if panel is None or not panel.is_open:
+            return
+        accept = getattr(panel, "action_submit", None)
+        if callable(accept):
+            accept()
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        # Pending assistant proposal owns Enter (not table/query drill).
+        if action == "assistant_accept":
+            return self._assistant_has_pending()
+        if action == "confirm" and self._assistant_has_pending():
+            return False
         # Don't steal digits while typing — Esc still clears jump / bug / back.
         if isinstance(self.focused, Input) and action not in {
             "shell_escape",
             "cancel_bug_report",
+            "assistant_accept",
         }:
             if action.startswith("sidebar_") or action in {
                 "focus_pane_main",
@@ -466,6 +504,9 @@ class BaseScreen(Screen):
                 "shell_new_tab",
                 "shell_tab_jump",
             }:
+                return False
+            # Focused assistant input: don't let table Enter-confirm steal it.
+            if action == "confirm" and getattr(self.focused, "id", None) == "asst-input":
                 return False
         return True
 
@@ -533,14 +574,8 @@ class BaseScreen(Screen):
             sidebar.start_jump("queries")
 
     def action_sidebar_jump_workspace(self) -> None:
-        try:
-            pane = self.query_one("#shell-pane-bar", PaneBar)
-            pane.cancel_jump()
-        except Exception:  # noqa: BLE001
-            pass
-        sidebar = self._ensure_sidebar_open()
-        if sidebar is not None:
-            sidebar.start_jump("workspace")
+        """Workspace jump retired — alias to query jump."""
+        self.action_sidebar_jump_queries()
 
     def action_sidebar_digit_0(self) -> None:
         self._sidebar_digit(0)

@@ -3735,7 +3735,7 @@ class QueryScreen(BaseScreen):
         }
         if action in loaded:
             return self._loaded and not self._busy
-        return True
+        return super().check_action(action, parameters)
 
     @on(ListView.Highlighted, "#query-series")
     def on_series_highlighted(self, event: ListView.Highlighted) -> None:

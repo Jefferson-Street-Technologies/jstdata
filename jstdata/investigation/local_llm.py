@@ -615,7 +615,17 @@ def complete_free_json(
     max_tokens: int = 180,
 ) -> Optional[dict[str, Any]]:
     """One-shot llama completion returning a raw JSON object (no op catalog)."""
+    from ..debug_log import debug_log
+    import time as _time
+
+    t0 = _time.monotonic()
     if not model_available(app_dir=app_dir) or not resolve_llama_cli(app_dir=app_dir):
+        debug_log(
+            "assistant.llm.skip",
+            app_dir=app_dir,
+            name="assistant.log",
+            reason="runtime_unavailable",
+        )
         return None
     cli = resolve_llama_cli(app_dir=app_dir)
     if not cli:
@@ -626,6 +636,14 @@ def complete_free_json(
         system_prompt=system_prompt,
         user_text=user_text,
         max_tokens=max_tokens,
+    )
+    debug_log(
+        "assistant.llm.begin",
+        app_dir=app_dir,
+        name="assistant.log",
+        user_chars=len(user_text or ""),
+        max_tokens=max_tokens,
+        cli=str(cli),
     )
     try:
         proc = subprocess.Popen(
@@ -638,7 +656,13 @@ def complete_free_json(
             start_new_session=True,
             close_fds=True,
         )
-    except OSError:
+    except OSError as exc:
+        debug_log(
+            "assistant.llm.popen_fail",
+            app_dir=app_dir,
+            name="assistant.log",
+            error=str(exc),
+        )
         return None
     assert proc.stdout is not None
     chunks: list[str] = []
@@ -649,13 +673,34 @@ def complete_free_json(
                 break
             chunks.append(ch)
         proc.wait(timeout=120)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         try:
             proc.kill()
         except OSError:
             pass
+        debug_log(
+            "assistant.llm.fail",
+            app_dir=app_dir,
+            name="assistant.log",
+            error=f"{type(exc).__name__}: {exc}",
+            dt_ms=int((_time.monotonic() - t0) * 1000),
+        )
         return None
-    return parse_json_object(_strip_llama_noise("".join(chunks)))
+    raw = "".join(chunks)
+    cleaned = _strip_llama_noise(raw)
+    parsed = parse_json_object(cleaned)
+    debug_log(
+        "assistant.llm.done",
+        app_dir=app_dir,
+        name="assistant.log",
+        dt_ms=int((_time.monotonic() - t0) * 1000),
+        exit=proc.returncode,
+        raw_chars=len(raw),
+        cleaned_chars=len(cleaned),
+        parsed_ok=parsed is not None,
+        cleaned_preview=(cleaned[:200] + "…") if len(cleaned) > 200 else cleaned,
+    )
+    return parsed
 
 
 def validate_assistant_op(raw: Any) -> dict[str, Any]:

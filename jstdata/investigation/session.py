@@ -337,6 +337,10 @@ class Session:
             )
         query = self.queries[query_id]
         if config_id is None:
+            # Reuse an existing config for this query × kind (one tab per query).
+            for cfg in self.analytical_configs.values():
+                if cfg.query_id == query_id and cfg.kind == kind:
+                    return cfg
             config_id = self.next_analytical_config_id()
         existing = self.analytical_configs.get(config_id)
         if existing is not None:

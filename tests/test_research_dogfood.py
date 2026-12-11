@@ -213,7 +213,7 @@ def test_assistant_retry_reruns_last_utterance(tmp_path: Path):
     from textual.app import App
     from textual.widgets import Input, Static
 
-    calls: list[str] = []
+    calls: list[tuple] = []
 
     class _Host(App):
         def compose(self):
@@ -224,8 +224,8 @@ def test_assistant_retry_reruns_last_utterance(tmp_path: Path):
         async with app.run_test(size=(80, 24)) as pilot:
             panel = app.query_one(AssistantPanel)
 
-            def _propose(text, on_progress, should_cancel):
-                calls.append(text)
+            def _propose(text, on_progress, should_cancel, reject=None):
+                calls.append((text, reject))
                 on_progress(f"got {text}")
                 return {
                     "op": "clarify",
@@ -238,16 +238,90 @@ def test_assistant_retry_reruns_last_utterance(tmp_path: Path):
             inp.value = "air products"
             await pilot.press("enter")
             await pilot.pause(0.25)
-            assert calls == ["air products"]
+            assert calls == [("air products", None)]
             assert panel._last_utterance == "air products"
             reply = panel.query_one("#asst-reply", Static)
             assert "heard air products" in str(reply.render())
 
             await pilot.press("ctrl+r")
             await pilot.pause(0.25)
-            assert calls == ["air products", "air products"]
+            # No pending proposal → retry without reject payload.
+            assert calls == [("air products", None), ("air products", None)]
 
     asyncio.run(run())
+
+
+def test_assistant_retry_excludes_last_proposal(tmp_path: Path):
+    """Ctrl+R after a proposal feeds ``not X`` / excluded ids into the next run."""
+    import asyncio
+
+    from jstdata.investigation.assistant_propose import (
+        rejection_bundle,
+        rejection_hint,
+    )
+    from jstdata.investigation.assistant_screen import AssistantPanel
+    from textual.app import App
+    from textual.widgets import Input
+
+    calls: list[tuple] = []
+    proposals = [
+        {
+            "op": "query.propose",
+            "title": "Wrong Co",
+            "metric": ["revenues"],
+            "entity": ["cik:999"],
+            "labels": {"cik:999": "Wrong Co", "revenues": "Revenues"},
+        },
+        {
+            "op": "query.propose",
+            "title": "Air Products",
+            "metric": ["revenues"],
+            "entity": ["cik:1"],
+            "labels": {"cik:1": "Air Products", "revenues": "Revenues"},
+        },
+    ]
+
+    class _Host(App):
+        def compose(self):
+            yield AssistantPanel()
+
+    async def run():
+        app = _Host()
+        async with app.run_test(size=(80, 24)) as pilot:
+            panel = app.query_one(AssistantPanel)
+            n = {"i": 0}
+
+            def _propose(text, on_progress, should_cancel, reject=None):
+                calls.append((text, reject))
+                op = proposals[min(n["i"], len(proposals) - 1)]
+                n["i"] += 1
+                return dict(op)
+
+            panel.open_panel(propose=_propose, app_dir=tmp_path)
+            await pilot.pause(0.05)
+            panel.query_one("#asst-input", Input).value = "air products"
+            await pilot.press("enter")
+            await pilot.pause(0.25)
+            assert panel._pending is not None
+            assert panel._pending["entity"] == ["cik:999"]
+
+            await pilot.press("ctrl+r")
+            await pilot.pause(0.25)
+            assert len(calls) == 2
+            assert calls[0][1] is None
+            reject = calls[1][1]
+            assert reject is not None
+            assert "cik:999" in reject["entity_ids"]
+            assert "Wrong Co" in reject["hints"]
+            assert panel._pending is not None
+            assert panel._pending["entity"] == ["cik:1"]
+
+    asyncio.run(run())
+
+    hint = rejection_hint(proposals[0])
+    assert hint == "Wrong Co"
+    bundle = rejection_bundle([proposals[0]])
+    assert bundle["entity_ids"] == ["cik:999"]
 
 
 def test_llama_cli_invocation_is_captive(monkeypatch, tmp_path: Path):
@@ -572,3 +646,164 @@ def test_preview_session_sections_html(tmp_path: Path):
     assert "pin:" in html
     assert "Pinned note body" in html
     assert "workspace is vestigial" in html
+
+
+def test_open_query_view_routes_to_analytical_table(tmp_path: Path):
+    """Sidebar/palette query open must land on TableScreen, not QueryScreen."""
+    from unittest.mock import MagicMock
+
+    from jstdata.investigation.host import InvestigationHost
+
+    inv = create_investigation(
+        "open-analytical",
+        title="Open analytical",
+        app_dir=tmp_path,
+        activate=True,
+        open_tui=False,
+    )
+    q = add_query(
+        inv,
+        name="GDP USA",
+        metric=["gdp"],
+        entity=["usa"],
+        app_dir=tmp_path,
+        persist=True,
+    )
+    q.in_report = True
+    persist_investigation(inv, app_dir=tmp_path)
+    session = load_session("open-analytical", app_dir=tmp_path)
+    session.apply_investigation(inv)
+    save_session(session, app_dir=tmp_path)
+
+    host = InvestigationHost.__new__(InvestigationHost)
+    host.investigation = inv
+    host.app_dir = tmp_path
+    host._invalid = False
+    host.notify = MagicMock()
+    host.open_research_table_tab = MagicMock()
+
+    host.open_query_view(q.id)
+    host.open_research_table_tab.assert_called_once()
+    kwargs = host.open_research_table_tab.call_args.kwargs
+    assert kwargs["query_id"] == q.id
+    assert kwargs["kind"] == "time_series"
+
+
+def test_prefer_research_analytical_landing_selects_table(tmp_path: Path):
+    from unittest.mock import MagicMock
+
+    from jstdata.investigation.active import ActiveContext
+    from jstdata.investigation.host import InvestigationHost
+    from jstdata.investigation.shell import ShellTabState
+
+    inv = create_investigation(
+        "land-demo",
+        title="Land",
+        app_dir=tmp_path,
+        activate=True,
+        open_tui=False,
+    )
+    q = add_query(
+        inv,
+        name="GDP",
+        metric=["gdp"],
+        entity=["usa"],
+        app_dir=tmp_path,
+        persist=True,
+    )
+    q.in_report = True
+    persist_investigation(inv, app_dir=tmp_path)
+    session = load_session("land-demo", app_dir=tmp_path)
+    session.apply_investigation(inv)
+    session.ensure_analytical_config(kind="cross_section", query_id=q.id)
+    save_session(session, app_dir=tmp_path)
+
+    host = InvestigationHost.__new__(InvestigationHost)
+    host.investigation = inv
+    host.app_dir = tmp_path
+    host._invalid = False
+    host.shell_tabs = ShellTabState()
+    host.shell_tabs.ensure_research_overview()
+    host.labels = {}
+    host.workspace = inv.workspace
+    host.active = ActiveContext(
+        investigation="land-demo",
+        session="land-demo",
+        action=0,
+        workspace=0,
+        project="land-demo",
+    )
+    host.project_id = "land-demo"
+    host.notify = MagicMock()
+    host.refresh_shell_chrome = MagicMock()
+    host.open_child_view = MagicMock()
+    host._session_id = lambda: "land-demo"
+    host.client = MagicMock()
+    host._find_draft_query = MagicMock(return_value=None)
+
+    host._sync_research_analytical_tabs()
+    assert host.shell_tabs.active_id("research") == "research-overview"
+    host._prefer_research_analytical_landing()
+    assert host.shell_tabs.active_id("research") == f"table:q:{q.id}"
+
+
+def test_assistant_trace_writes_stages(tmp_path: Path):
+    from jstdata.investigation.assistant_trace import (
+        AssistantTrace,
+        assistant_log_path,
+    )
+
+    tr = AssistantTrace(app_dir=tmp_path, utterance="air products", source="propose")
+    tr.stage("plan", plan={"kind": "query", "entity_query": "air products"})
+    tr.finish(
+        {
+            "op": "query.propose",
+            "title": "Air Products",
+            "metric": ["revenues"],
+            "entity": ["cik:1"],
+        }
+    )
+    path = assistant_log_path(app_dir=tmp_path)
+    assert path.is_file()
+    body = path.read_text(encoding="utf-8")
+    assert "assistant.start" in body
+    assert "assistant.plan" in body
+    assert "assistant.done" in body
+    assert tr.run_id in body
+    assert "air products" in body
+
+
+def test_assistant_log_format_is_readable():
+    from jstdata.investigation.assistant_trace import format_assistant_log
+
+    raw = "\n".join(
+        [
+            "2026-12-10T21:22:18.895 pid=1 tid=jst-assistant assistant.start "
+            "run_id='a1' dt_ms=0 source='propose' utterance='switzerland' "
+            "log='/tmp/assistant.log'",
+            "2026-12-10T21:22:18.896 pid=1 tid=jst-assistant assistant.progress "
+            "run_id='a1' dt_ms=0 text='Planning search…'",
+            "2026-12-10T21:22:18.897 pid=1 tid=jst-assistant assistant.plan_begin "
+            "run_id='a1' dt_ms=1 planner='model' plan_text='switzerland'",
+            "2026-12-10T21:22:18.898 pid=1 tid=jst-assistant assistant.llm.begin "
+            "user_chars=11 max_tokens=180",
+            "2026-12-10T21:22:20.107 pid=1 tid=jst-assistant assistant.llm.done "
+            "dt_ms=1210 exit=0 raw_chars=100 cleaned_chars=80 parsed_ok=True "
+            "cleaned_preview='{\"kind\":\"release\",\"release_query\":\"swiss\"}'",
+            "2026-12-10T21:22:20.108 pid=1 tid=jst-assistant assistant.plan "
+            "run_id='a1' dt_ms=1212 "
+            "plan={'kind': 'release', 'release_query': 'swiss'}",
+            "2026-12-10T21:22:46.293 pid=1 tid=jst-assistant assistant.done "
+            "run_id='a1' dt_ms=27398 op='release.propose' "
+            "release_id='r1' label='8-K — Example'",
+        ]
+    )
+    out = format_assistant_log(raw)
+    assert 'run a1' in out
+    assert '"switzerland"' in out
+    assert "planning" in out
+    assert "planner: model" in out
+    assert "local model — done" in out
+    assert "proposing a release" in out
+    assert "release id: r1" in out
+    assert "27.4s from start" in out

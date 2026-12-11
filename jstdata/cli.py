@@ -1605,6 +1605,7 @@ def assistant_group() -> None:
 @assistant_group.command("status")
 def assistant_status_cmd() -> None:
     """Show whether the local GGUF / llama.cpp runtime is available."""
+    from .investigation.assistant_trace import assistant_log_path
     from .investigation.local_llm import setup_status
 
     info = setup_status()
@@ -1618,6 +1619,53 @@ def assistant_status_cmd() -> None:
     click.echo(f"env_sh: {info['env_sh']} (present={info['env_sh_present']})")
     click.echo(f"llama_cpp_tag: {info['llama_cpp_tag']}")
     click.echo(f"url: {info['url']}")
+    click.echo(f"assistant_log: {assistant_log_path()}")
+
+
+@assistant_group.command("log")
+@click.option(
+    "-n",
+    "--lines",
+    default=80,
+    show_default=True,
+    help="How many trailing raw log lines to include before formatting",
+)
+@click.option(
+    "--raw",
+    is_flag=True,
+    help="Print raw log lines instead of the readable narrative",
+)
+@click.option(
+    "--path-only",
+    is_flag=True,
+    help="Print the log path and exit",
+)
+def assistant_log_cmd(lines: int, raw: bool, path_only: bool) -> None:
+    """Show recent prompt→response telemetry (``~/.jstdata/logs/assistant.log``)."""
+    from .investigation.assistant_trace import (
+        assistant_log_path,
+        format_assistant_log,
+    )
+
+    path = assistant_log_path()
+    if path_only:
+        click.echo(str(path))
+        return
+    click.echo(f"# {path}")
+    if not path.is_file():
+        click.echo("(no assistant.log yet — ask something in the TUI first)")
+        return
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        click.echo(f"Error reading log: {exc}", err=True)
+        sys.exit(1)
+    n = max(1, int(lines))
+    if raw:
+        for line in text.splitlines()[-n:]:
+            click.echo(line)
+        return
+    click.echo(format_assistant_log(text, max_lines=n))
 
 
 @assistant_group.command("setup")

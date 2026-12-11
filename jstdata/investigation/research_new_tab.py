@@ -1,4 +1,4 @@
-"""Research minor-tab pickers: Table kinds · Query · Note · named query."""
+"""Research minor-tab pickers: Table kinds · Note · named query."""
 
 from __future__ import annotations
 
@@ -14,17 +14,15 @@ from textual.widgets import Label, ListItem, ListView, Static
 from .analytical import AnalyticalKind
 from .ui_primitives import ActionButton
 
-ResearchKind = Literal["table", "query", "note"]
+ResearchKind = Literal["table", "note"]
 
 
 class ResearchNewTabModal(ModalScreen[Optional[ResearchKind]]):
     BINDINGS = [
         Binding("escape", "cancel", "Cancel", show=False),
         Binding("1", "pick_table", "Table", show=False),
-        Binding("2", "pick_query", "Query", show=False),
-        Binding("3", "pick_note", "Note", show=False),
+        Binding("2", "pick_note", "Note", show=False),
         Binding("t", "pick_table", "Table", show=False),
-        Binding("q", "pick_query", "Query", show=False),
         Binding("n", "pick_note", "Note", show=False),
     ]
 
@@ -49,18 +47,14 @@ class ResearchNewTabModal(ModalScreen[Optional[ResearchKind]]):
             yield Label("New Research tab", id="research-new-title")
             yield Static(
                 "1 / t  Table (analytical — pick kind + query)\n"
-                "2 / q  Query (chart workbench)\n"
-                "3 / n  Note",
+                "2 / n  Note",
                 id="research-new-hint",
             )
             yield ActionButton(
                 "Table", action_id="table", shortcut="1", id="research-new-table"
             )
             yield ActionButton(
-                "Query", action_id="query", shortcut="2", id="research-new-query"
-            )
-            yield ActionButton(
-                "Note", action_id="note", shortcut="3", id="research-new-note"
+                "Note", action_id="note", shortcut="2", id="research-new-note"
             )
 
     def action_cancel(self) -> None:
@@ -69,15 +63,12 @@ class ResearchNewTabModal(ModalScreen[Optional[ResearchKind]]):
     def action_pick_table(self) -> None:
         self.dismiss("table")
 
-    def action_pick_query(self) -> None:
-        self.dismiss("query")
-
     def action_pick_note(self) -> None:
         self.dismiss("note")
 
     @on(ActionButton.Pressed)
     def _btn(self, event: ActionButton.Pressed) -> None:
-        if event.button_id in {"table", "query", "note"}:
+        if event.button_id in {"table", "note"}:
             self.dismiss(event.button_id)  # type: ignore[arg-type]
 
 
@@ -222,7 +213,7 @@ class QueryPickModal(ModalScreen[Optional[int]]):
                 ListItem(
                     Label(
                         "[dim]No named queries — create one under Research "
-                        "(Query) and add metrics/entities first.[/]",
+                        "and add metrics/entities first.[/]",
                         markup=True,
                     )
                 )

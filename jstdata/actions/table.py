@@ -39,8 +39,8 @@ from .base import (
     ActionSpec,
     label_for,
     register,
-    stage_ids,
 )
+from ..investigation.ui_primitives import ActionButton
 from .chart import (
     format_compact,
     last_observation_release_id,
@@ -119,7 +119,10 @@ class TableScreen(BaseScreen):
         Binding("l", "cursor_right", "Next metric", show=False),
         Binding("left", "cursor_left", "Prev metric", show=False),
         Binding("right", "cursor_right", "Next metric", show=False),
-        Binding("space", "collect", "Collect into workspace", show=False),
+        Binding("space", "collect", "Collect onto query", show=False),
+        Binding("1", "kind_cs", "CS", show=False),
+        Binding("2", "kind_ts", "TS", show=False),
+        Binding("3", "kind_mm", "MM", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -137,6 +140,12 @@ class TableScreen(BaseScreen):
         padding: 0 1;
         text-style: bold;
         height: 1;
+    }
+    #kind-tabs {
+        height: 1;
+        padding: 0 1;
+        background: #111;
+        border-bottom: solid #333;
     }
     #table-meta {
         color: #888;
@@ -330,6 +339,28 @@ class TableScreen(BaseScreen):
                     classes="pane-header",
                     id="table-header",
                 )
+                with Horizontal(id="kind-tabs"):
+                    yield ActionButton(
+                        "Cross-section",
+                        action_id="cross_section",
+                        shortcut="1",
+                        variant="tab",
+                        id="kind-cs",
+                    )
+                    yield ActionButton(
+                        "Time series",
+                        action_id="time_series",
+                        shortcut="2",
+                        variant="tab",
+                        id="kind-ts",
+                    )
+                    yield ActionButton(
+                        "Multi-metric",
+                        action_id="multi_metric",
+                        shortcut="3",
+                        variant="tab",
+                        id="kind-mm",
+                    )
                 yield Static("", id="table-meta")
                 yield Static(
                     "Idle — press [bold]r[/bold] to load",
@@ -350,6 +381,7 @@ class TableScreen(BaseScreen):
             self.query_one("#table-header", Label).update(self._header_title())
         except Exception:
             pass
+        self._paint_kind_tabs()
         action = None
         inv = getattr(self.app, "investigation", None)
         active = getattr(self.app, "active", None)
@@ -364,6 +396,48 @@ class TableScreen(BaseScreen):
         self.query_one("#table-list", ListView).focus()
         # Cheap coverage only — never auto-run /query.
         self.load_preview()
+
+    def _paint_kind_tabs(self) -> None:
+        mapping = {
+            "cross_section": "#kind-cs",
+            "time_series": "#kind-ts",
+            "multi_metric": "#kind-mm",
+        }
+        for kind, selector in mapping.items():
+            try:
+                btn = self.query_one(selector, ActionButton)
+            except Exception:
+                continue
+            btn.set_class(kind == self.kind, "-active")
+
+    def _switch_kind(self, kind: AnalyticalKind) -> None:
+        if kind == self.kind:
+            return
+        fn = getattr(self.app, "switch_research_table_kind", None)
+        if not callable(fn):
+            self.notify("Cannot switch analytical kind", severity="warning")
+            return
+        fn(kind, query_id=self.query_id, config_id=self.config_id)
+
+    def action_kind_cs(self) -> None:
+        self._switch_kind("cross_section")
+
+    def action_kind_ts(self) -> None:
+        self._switch_kind("time_series")
+
+    def action_kind_mm(self) -> None:
+        self._switch_kind("multi_metric")
+
+    @on(ActionButton.Pressed)
+    def _kind_tab_pressed(self, event: ActionButton.Pressed) -> None:
+        if event.button_id not in {
+            "cross_section",
+            "time_series",
+            "multi_metric",
+        }:
+            return
+        event.stop()
+        self._switch_kind(event.button_id)  # type: ignore[arg-type]
 
     def footer_action_keys(self) -> list[str]:
         keys = ["[bold]r[/bold] load values"]
@@ -517,8 +591,20 @@ class TableScreen(BaseScreen):
             kwargs["series"] = list(ctx.series)
         if ctx.taxonomy:
             kwargs["taxonomy"] = ctx.taxonomy
-        if ctx.frequency:
-            kwargs["frequency"] = ctx.frequency
+        # Frequency lives on AnalyticalConfig / Query — not ResearchContext.
+        freq = None
+        if cfg is not None and cfg.frequency and cfg.frequency != "?":
+            freq = cfg.frequency
+        else:
+            query = self._bound_query()
+            if (
+                query is not None
+                and query.frequency
+                and query.frequency != "?"
+            ):
+                freq = query.frequency
+        if freq:
+            kwargs["frequency"] = freq
         if self.sort_by and self.kind == "cross_section":
             kwargs["sort_by"] = self.sort_by
         try:
@@ -826,15 +912,17 @@ class TableScreen(BaseScreen):
     def action_collect(self) -> None:
         row = self._highlighted_row()
         mid = self._active_metric_id()
-        labels: dict[str, str] = {}
         entity_id = None
         metric_id = None
+        remember = getattr(self.app, "remember_label", None)
         if row is not None:
             entity_id = row.entity_id
-            labels[entity_id] = row.entity_label or entity_id
+            if callable(remember):
+                remember(entity_id, row.entity_label or entity_id)
         if mid is not None:
             metric_id = mid
-            labels[mid] = label_for(self._labels(), mid)
+            if callable(remember):
+                remember(mid, label_for(self._labels(), mid))
         if self._focus_mode == "column":
             if metric_id is None:
                 self.notify("No metric column to collect", severity="warning")
@@ -842,19 +930,27 @@ class TableScreen(BaseScreen):
         elif entity_id is None:
             self.notify("No row to collect", severity="warning")
             return
-        added = stage_ids(
-            self.workspace,
-            self.app,
-            metric=metric_id,
-            entity=entity_id,
-            labels=labels,
-        )
-        if not added:
-            self.notify("Already in workspace", severity="warning")
+        collect = getattr(self.app, "_collect_resource", None)
+        if not callable(collect):
+            self.notify("Cannot collect onto query", severity="warning")
             return
-        self.notify("Collected " + ", ".join(added))
+        if self._focus_mode == "column" and metric_id is not None:
+            collect("metric", metric_id)
+        elif entity_id is not None:
+            collect("entity", entity_id)
+        if (
+            self._focus_mode != "column"
+            and metric_id is not None
+            and callable(collect)
+        ):
+            collect("metric", metric_id)
 
     def action_confirm(self) -> None:
+        # Assistant proposal pending — Enter means accept, not drill.
+        accept = getattr(self, "action_assistant_accept", None)
+        if callable(accept) and getattr(self, "_assistant_has_pending", lambda: False)():
+            accept()
+            return
         if not self._loaded:
             self.notify("Press r to load before drilling down", severity="warning")
             return
