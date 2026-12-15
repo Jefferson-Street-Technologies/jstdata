@@ -18,7 +18,6 @@ def test_list_suggestions_filters_prefix():
     names = [c.name for c in list_command_suggestions("se")]
     assert names == ["search"]
     assert {c.name for c in list_command_suggestions()} >= {
-        "workspace",
         "search",
         "query",
         "tab",
@@ -31,7 +30,6 @@ def test_list_suggestions_filters_prefix():
 
 def test_complete_command_names():
     assert complete_command_line("") == [
-        "workspace",
         "search",
         "query",
         "tab",
@@ -59,8 +57,6 @@ def test_complete_command_names():
     add_next = complete_command_line("add")
     assert "add console" in add_next
     assert "add discover" in add_next
-    assert complete_command_line("workspace") == []
-    assert complete_command_line("workspace ") == []
     assert complete_command_line("rename") == ["rename --description"]
     assert complete_command_line("rename --d") == ["rename --description"]
 
@@ -111,9 +107,6 @@ def test_complete_rm_force():
 
 
 def test_completion_docs_for_actions_and_args():
-    assert "workspace" in completion_doc("workspace").lower() or completion_doc(
-        "workspace"
-    )
     assert "Search" in completion_doc("search metric") or "metric" in completion_doc(
         "search metric"
     ).lower()
@@ -199,10 +192,9 @@ def test_lock_in_advances_to_next_token_completions():
     assert nxt[0] == "add console --args"
 
 
-def test_parse_workspace():
-    parsed = parse_command_line(":workspace")
-    assert parsed.name == "workspace"
-    assert parsed.args == []
+def test_parse_workspace_is_not_a_command():
+    with pytest.raises(CommandError, match="Unknown command"):
+        parse_command_line(":workspace")
 
 
 def test_parse_search():
@@ -324,11 +316,11 @@ def test_palette_fuzzy_destinations_and_queries():
     assert "Open Recent" in labels
     assert "Open Search" in labels
     assert "Open Actions" in labels
-    assert "Open Workspace" in labels
+    assert "Open Workspace" not in labels
     assert "Open Queries" in labels
     assert any(item.label.startswith("Open Q1") for item in empty)
     assert any(item.label == "Rename investigation" for item in empty)
-    assert any(item.kind == "command" and item.line == "workspace" for item in empty)
+    assert not any(item.line == "workspace" for item in empty)
 
     hits = list_palette_items(inv, "query")
     hit_labels = [item.label for item in hits]

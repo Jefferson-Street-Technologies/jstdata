@@ -489,12 +489,6 @@ class ResearchRootScreen(BaseScreen):
                     meta += f" · {n_r} remark{'s' if n_r != 1 else ''}"
                 report_lines.append(f"  [bold]{name}[/]")
                 report_lines.append(f"  [dim]{meta}[/]")
-        collected = len(ws.entity) + len(ws.metric) + len(ws.series)
-        report_lines.append("")
-        report_lines.append(
-            f"[bold]Workspace[/] · {collected} collected resource"
-            f"{'s' if collected != 1 else ''}"
-        )
         self.query_one("#root-report", Static).update("\n".join(report_lines))
         notes = (inv.annotations if inv else None) or ""
         self.query_one("#root-notes", Static).update(

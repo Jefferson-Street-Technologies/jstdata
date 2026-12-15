@@ -27,7 +27,7 @@ phases:
       workspace_entity_count: 5
 
   - text: |
-      Save your workspace as a query and chart it. Who stands out, and does debt move with inflation over time?
+      Save a query and chart it. Who stands out, and does debt move with inflation over time?
     until:
       screen_flag: chart
 

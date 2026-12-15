@@ -918,7 +918,8 @@ def _site_url() -> str:
     "--exclude-workspace",
     is_flag=True,
     default=False,
-    help="Omit workspace from the publication payload (included by default)",
+    hidden=True,
+    help="Omit legacy staged resources from a project publication",
 )
 @click.option(
     "--exclude-actions",

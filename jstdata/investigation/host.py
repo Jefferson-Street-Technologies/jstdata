@@ -1135,7 +1135,7 @@ class InvestigationHost(App):
             body = escape(action.description or "")
             if ws.description:
                 body = (body + "\n\n" if body else "") + (
-                    f"Workspace: {escape(ws.description)}"
+                    escape(ws.description)
                 )
             kwargs.setdefault("body", body)
 
@@ -1633,7 +1633,7 @@ class InvestigationHost(App):
 
     def _navigate_workspace(self, delta: int) -> None:
         if self._invalid or not self.active or not self._ws_order:
-            self.notify("No workspaces to navigate", severity="warning")
+            self.notify("Nothing else to switch to", severity="warning")
             return
         self._persist_workspace_if_dirty()
         try:
@@ -1642,18 +1642,18 @@ class InvestigationHost(App):
             idx = 0
         new_idx = idx + delta
         if new_idx < 0:
-            self.notify("First workspace", severity="warning")
+            self.notify("Already at the first set", severity="warning")
             return
         if new_idx >= len(self._ws_order):
-            self.notify("Last workspace", severity="warning")
+            self.notify("Already at the last set", severity="warning")
             return
         new_ws = self._ws_order[new_idx]
         self._write_active(self._make_active(workspace=new_ws))
         assert self.investigation is not None
         self._apply_workspace(self.investigation.get_workspace(new_ws))
         self._show_current_action(reset=True)
-        label = self.investigation.workspace.label or "workspace"
-        self.notify(f"Workspace {label}", timeout=2)
+        label = self.investigation.workspace.label or "saved set"
+        self.notify(label, timeout=2)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if self._session_runtime and action in {"next_sibling", "prev_sibling", "child_action", "parent_action",
@@ -2496,9 +2496,7 @@ class InvestigationHost(App):
             self._dispatch_command(parsed)
 
     def _dispatch_command(self, parsed: ParsedCommand) -> None:
-        if parsed.name == "workspace" and self.coach is not None:
-            self._open_workspace_drawer()
-        elif parsed.name == "search":
+        if parsed.name == "search":
             self._open_search_drawer(parsed.args[0], parsed.args[1])
         elif parsed.name == "query":
             qid = parsed.options.get("query_id")
@@ -4304,7 +4302,7 @@ class InvestigationHost(App):
             removed_ids = (result.data or {}).get("removed") or []
             if not removed_ids:
                 self.notify(
-                    f"{resource_id} not in workspace", severity="warning"
+                    f"{resource_id} is not collected", severity="warning"
                 )
                 return
         except Exception as exc:  # noqa: BLE001

@@ -379,6 +379,8 @@ class WorkspaceScreen(BaseScreen):
     def action_leave_filter(self) -> None:
         if isinstance(self.focused, Input):
             self.query_one("#results-list", ListView).focus()
+            return
+        self.action_shell_escape()
 
     def action_cursor_down(self) -> None:
         focused = self.focused
@@ -488,9 +490,9 @@ class WorkspaceScreen(BaseScreen):
     def add_to_workspace(self, event: ListView.Selected) -> None:
         resource = event.item.resource
         if not self._add_resource_to_workspace(resource):
-            self.notify(f"{resource.id} is already in workspace", severity="warning")
+            self.notify(f"{resource.id} is already collected", severity="warning")
             return
-        self.notify("Added to workspace")
+        self.notify("Collected")
 
     def _resource_label(self, resource: Resource) -> str:
         return (
@@ -541,8 +543,8 @@ CONSOLE = register(
         id="console",
         name="Console",
         description=(
-            "Search metrics, entities, and series, then stage them into the "
-            "workspace. Membership taxonomy and relationship filters are distinct."
+            "Search metrics, entities, and series, then collect them. "
+            "Membership taxonomy and relationship filters are distinct."
         ),
         create_screen=create_console_screen,
         arguments=(

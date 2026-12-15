@@ -111,7 +111,7 @@ class MetricScreen(BaseScreen):
         Binding("e", "focus_entities", "Entities tab", show=False),
         Binding("L", "focus_releases", "Releases tab", show=False),
         Binding("space", "collect", "Collect highlighted entity", show=False),
-        Binding("a", "collect_self", "Add this metric to workspace", show=False),
+        Binding("a", "collect_self", "Collect this metric", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -404,7 +404,7 @@ class MetricScreen(BaseScreen):
         if not ctx.metric:
             self.query_one("#metric-title", Label).update("No metric selected")
             self.query_one("#metric-meta", Static).update(
-                "Search [/] and open a metric, or stage one into the workspace."
+                "Search [/] and open a metric."
             )
             self.query_one("#metric-status", Static).update("")
             return
@@ -616,7 +616,7 @@ class MetricScreen(BaseScreen):
                 keys.append("[bold]enter[/bold] inspect row")
         else:
             keys.append("[bold]r[/bold] load")
-        keys.append("[bold]a[/bold] workspace")
+        keys.append("[bold]a[/bold] collect")
         return keys
 
     def coach_flags(self) -> set[str]:
@@ -648,6 +648,9 @@ class MetricScreen(BaseScreen):
             # Highlight the top match so space collects it (instead of a warning).
             if entities.index is None and len(entities.children):
                 entities.index = 0
+            return
+        # The screen binding replaces shell Esc; continue one level back.
+        self.action_shell_escape()
 
     def action_cursor_down(self) -> None:
         if isinstance(self.focused, Input):
@@ -702,7 +705,7 @@ class MetricScreen(BaseScreen):
             labels={self._metric_id: self._label or self._metric_id},
         )
         if not added:
-            self.notify(f"{self._metric_id} already in workspace", severity="warning")
+            self.notify(f"{self._metric_id} already collected", severity="warning")
             return
         self.notify(f"Added metric {self._label or self._metric_id}")
 
@@ -726,7 +729,7 @@ class MetricScreen(BaseScreen):
             labels={entity.id: entity.label or entity.id},
         )
         if not added:
-            self.notify(f"{entity.id} already in workspace", severity="warning")
+            self.notify(f"{entity.id} already collected", severity="warning")
             return
         self.notify(f"Collected entity {entity.label or entity.id}")
 
@@ -1070,12 +1073,12 @@ METRIC_VIEW = register(
             ActionBinding(
                 "a",
                 "collect_self",
-                "Add this metric to the workspace",
+                "Collect this metric",
             ),
             ActionBinding(
                 "space",
                 "collect",
-                "Collect highlighted entity into the workspace",
+                "Collect the highlighted entity",
             ),
         ),
         example=":add metric",

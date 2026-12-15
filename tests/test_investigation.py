@@ -736,13 +736,13 @@ def test_home_destinations_are_five_in_order():
     from jstdata.investigation.nav import DEST_IDS, DESTINATIONS, inspector_copy, workspace_counts_line
 
     assert [d.id for d in DESTINATIONS] == list(DEST_IDS)
-    assert DEST_IDS == ("recent", "search", "actions", "workspace", "queries")
+    assert DEST_IDS == ("recent", "search", "actions", "queries")
     inv = Investigation.new("demo", title="Hyperscaler")
     inv.workspace.add_metric("gdp")
     inv.workspace.add_entity("france")
     inv.add_query(from_workspace=True, name="FR GDP")
     assert workspace_counts_line(inv) == "1M · 1E · 0S · 1Q"
-    copy = inspector_copy(DESTINATIONS[4], inv)
+    copy = inspector_copy(DESTINATIONS[3], inv)
     assert "1 query" in copy
     assert "SAVED" in copy
     assert "Search" in DESTINATIONS[1].title

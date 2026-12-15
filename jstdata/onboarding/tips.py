@@ -31,10 +31,6 @@ _HOME = {
     "actions": (
         'Views in this investigation. Press "Enter" to reopen one.'
     ),
-    "workspace": (
-        'Legacy workspace bag. Prefer the sidebar Queries list — expand a query '
-        'to edit metrics and entities.'
-    ),
     "queries": (
         'One draft lives in the sidebar. Press "s" to save it into the report.'
     ),
@@ -98,7 +94,7 @@ _SCREENS = {
         'Highlight a metric to rank by it, then "Enter" on a row to collect.'
     ),
     "WorkspaceDrawer": (
-        'Workspace drawer retired. Press "Esc", then "Q" for queries.'
+        'Press "Esc", then "Q" for queries.'
     ),
     "SearchDrawer": (
         'Type to search. "Space" adds to a query (on Data, pick which); "Esc" closes.'
@@ -155,7 +151,7 @@ def next_step_nudge(snap: CoachSnapshot) -> str | None:
             f"You have {_count(n_met, 'metric', 'metrics')} and "
             f"{_count(n_ent, 'entity', 'entities')}, enough to compare."
         )
-        if snap.home_dest in ("workspace", "queries"):
+        if snap.home_dest == "queries":
             return f'{have} Press "c" to open the draft as a Research table.'
         if snap.home_dest == "search":
             return (

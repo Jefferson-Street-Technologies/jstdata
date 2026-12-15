@@ -93,7 +93,7 @@ class RankScreen(BaseScreen):
             priority=True,
         ),
         Binding("enter", "confirm", "Add entity / open ranking", priority=True),
-        Binding("shift+enter", "add_entity", "Add entity to workspace", show=False, priority=True),
+        Binding("shift+enter", "add_entity", "Collect entity", show=False, priority=True),
         Binding("j", "cursor_down", "Move highlight down", show=False),
         Binding("k", "cursor_up", "Move highlight up", show=False),
     ]
@@ -198,7 +198,7 @@ class RankScreen(BaseScreen):
                 yield Label("METRICS // WORKSPACE", classes="pane-header")
                 yield ListView(id="metrics-list")
                 yield Static(
-                    "No metrics in workspace.\n\n"
+                    "No metrics collected.\n\n"
                     "Press [bold]f[/bold] to find metrics and add them.\n"
                     "Then highlight a metric — the ranking fills on the right.\n"
                     "Tab to the ranking, Enter to add an entity.",
@@ -234,7 +234,7 @@ class RankScreen(BaseScreen):
         parts = super().footer_status()
         tax = self.taxonomy or "all"
         scope = (
-            "workspace entities"
+            "collected entities"
             if self._using_workspace_entities()
             else f"taxonomy {tax}"
         )
@@ -381,7 +381,7 @@ class RankScreen(BaseScreen):
 
     def _scope_label(self) -> str:
         if self._using_workspace_entities():
-            return f"workspace ({len(self.workspace.entity)})"
+            return f"collected ({len(self.workspace.entity)})"
         return self.taxonomy or "all"
 
     @work(exclusive=True, group="taxonomy")
@@ -487,7 +487,7 @@ class RankScreen(BaseScreen):
         qbit = f" · filter “{q}”" if q else ""
         if reset and not series_list:
             if entity_ids is not None:
-                scope_bit = " among workspace entities"
+                scope_bit = " among collected entities"
             elif self.taxonomy:
                 scope_bit = f" in taxonomy “{self.taxonomy}”"
             else:
@@ -511,6 +511,8 @@ class RankScreen(BaseScreen):
         filt = self.query_one("#rank-filter", Input)
         if self.focused is filt:
             self.query_one("#rank-list", ListView).focus()
+            return
+        self.action_shell_escape()
 
     def action_cycle_panes(self) -> None:
         if isinstance(self.focused, Input):
@@ -560,11 +562,11 @@ class RankScreen(BaseScreen):
 
     def _add_entity(self, entry: RankEntry) -> None:
         if not self.workspace.add_entity(entry.entity_id):
-            self.notify(f"{entry.entity_id} is already in workspace", severity="warning")
+            self.notify(f"{entry.entity_id} is already collected", severity="warning")
             return
         if hasattr(self.app, "remember_label"):
             self.app.remember_label(entry.entity_id, entry.entity_label)
-        self.notify(f"Added {entry.entity_id} to workspace")
+        self.notify(f"Collected {entry.entity_id}")
 
     def action_confirm(self) -> None:
         """Enter: on the board, add entity; on metrics, jump to the board."""
@@ -678,7 +680,7 @@ RANK = register(
         id="rank",
         name="Rank",
         description=(
-            "Rank entities for a workspace metric by latest value "
+            "Rank entities for one metric by latest value "
             "(shared-scale leaderboard)."
         ),
         create_screen=create_rank_screen,
@@ -694,10 +696,10 @@ RANK = register(
                 name="workspace_entities",
                 type="boolean",
                 description=(
-                    "When true (default), rank only workspace entities if any "
+                    "When true (default), rank only collected entities if any "
                     "are present; with an empty entity list, ranks the full "
                     "taxonomy/all population. Set false to always ignore "
-                    "workspace entities."
+                    "collected entities."
                 ),
                 default=True,
             ),
@@ -712,7 +714,7 @@ RANK = register(
             ActionBinding(
                 "shift+enter",
                 "add_entity",
-                "Add the highlighted ranked entity to the workspace",
+                "Collect the highlighted entity",
             ),
             ActionBinding(
                 "tab", "cycle_panes", "Switch focus between metrics and ranking"

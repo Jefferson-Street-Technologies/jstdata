@@ -226,29 +226,6 @@ def test_opening_another_investigation_ends_tutorial(tmp_path):
     asyncio.run(run())
 
 
-def test_coach_follows_into_workspace_drawer(tmp_path):
-    from jstdata.investigation.workspace_drawer import WorkspaceDrawer
-
-    mark_prompted(tmp_path)
-
-    async def run():
-        _, app = _host(tmp_path, start_tutorial="big-tech-gross-profit")
-        async with app.run_test() as pilot:
-            await pilot.pause(0.5)
-            base = app.screen
-            await pilot.press("colon")
-            await pilot.pause()
-            await pilot.press(*"workspace", "enter")
-            await pilot.pause(0.5)
-            assert isinstance(app.screen, WorkspaceDrawer)
-            assert app._coach_screen is app.screen  # instructions stay visible
-            await pilot.press("escape")
-            await pilot.pause(0.5)
-            assert app._coach_screen is base and app._coach_bar.is_attached
-
-    asyncio.run(run())
-
-
 def test_research_new_query_opens_search_without_staging(tmp_path):
     from jstdata.investigation.universal_search import UniversalSearchModal
 
@@ -363,7 +340,7 @@ def test_tips_nudge_the_next_thing_to_collect():
     metric_only = tip_for(CoachSnapshot(metrics=("m",), **search))
     assert "Next, add the companies or countries" in metric_only
     both = dict(metrics=("m",), entities=("a",))
-    ws = tip_for(CoachSnapshot(screen="HomeScreen", home_dest="workspace", **both))
+    ws = tip_for(CoachSnapshot(screen="HomeScreen", home_dest="queries", **both))
     assert 'Press "c"' in ws
     in_search = tip_for(CoachSnapshot(**both, **search))
     assert 'Keep adding with "Space"' in in_search and '"Q" for Queries' in in_search

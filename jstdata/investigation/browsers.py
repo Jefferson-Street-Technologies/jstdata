@@ -162,7 +162,7 @@ class SearchBrowser(DestinationScreen):
                 yield Label("SELECTED", id="search-inspector-kicker")
                 yield Static(
                     "Type a query. Enter opens a resource view.\n"
-                    "Space adds it to the workspace.\n\n"
+                    "Space collects the highlighted row.\n\n"
                     "Source and frequency filters use catalog metadata "
                     "on the resource view — there is no separate search index.",
                     id="search-inspector",
@@ -188,13 +188,11 @@ class SearchBrowser(DestinationScreen):
             ("/", "Focus the search field"),
             ("f", "Cycle all / metric / entity / series"),
             ("enter", "Open the highlighted resource"),
-            ("space", "Collect into the workspace"),
+            ("space", "Collect the highlighted row"),
             ("esc", "Leave the field, then back to Home"),
         ]
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "leave_filter" and not isinstance(self.focused, Input):
-            return False
         if action == "collect" and isinstance(self.focused, Input):
             return False
         return True
@@ -221,6 +219,8 @@ class SearchBrowser(DestinationScreen):
     def action_leave_filter(self) -> None:
         if isinstance(self.focused, Input):
             self.query_one("#search-list", ListView).focus()
+            return
+        self.action_shell_escape()
 
     def action_cursor_down(self) -> None:
         if isinstance(self.focused, Input):
@@ -299,7 +299,7 @@ class SearchBrowser(DestinationScreen):
             bits.append("")
             bits.append(str(desc)[:400])
         bits.append("")
-        bits.append("Enter opens a view · Space collects into the workspace")
+        bits.append("Enter opens a view · Space collects the highlighted row")
         self.query_one("#search-inspector", Static).update("\n".join(bits))
 
     @on(ListView.Highlighted, "#search-list")
@@ -351,7 +351,7 @@ class SearchBrowser(DestinationScreen):
             kwargs["series"] = resource.id
         added = stage_ids(self.workspace, self.app, **kwargs)
         if not added:
-            self.notify(f"{resource.id} already in workspace", severity="warning")
+            self.notify(f"{resource.id} already collected", severity="warning")
             return
         self.notify(f"Collected {resource.id}")
 
@@ -547,7 +547,7 @@ class WorkspaceBrowser(DestinationScreen):
         Binding("enter", "confirm", "Open view", priority=True),
         Binding("backspace", "remove", "Remove"),
         Binding("delete", "remove", "Remove", show=False),
-        Binding("c", "create_query", "Query from workspace", show=False),
+        Binding("c", "create_query", "New query", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -617,8 +617,8 @@ class WorkspaceBrowser(DestinationScreen):
     def help_bindings(self) -> list[tuple[str, str]]:
         return [
             ("enter", "Open the highlighted resource"),
-            ("backspace", "Remove from the workspace"),
-            ("c", "Create a query from the workspace bag"),
+            ("backspace", "Remove the highlighted row"),
+            ("c", "Create a query from what you have collected"),
             ("esc", "Back to Home"),
         ]
 
@@ -653,10 +653,10 @@ class WorkspaceBrowser(DestinationScreen):
                 )
         if not any_ids and not ws.taxonomy:
             list_view.append(
-                GroupHeader("Workspace is empty — Search and collect ids first")
+                GroupHeader("Nothing collected yet — Search and collect ids first")
             )
             self.query_one("#ws-inspector", Static).update(
-                "The workspace is the live bag. Search, then space to collect."
+                "Search, then press Space to collect."
             )
             return
         stored = self._stored_index()
@@ -751,7 +751,7 @@ class QueryListItem(ListItem):
 
     def compose(self) -> ComposeResult:
         if self.kind == "create":
-            yield Label("+ Create from workspace", classes="query-create")
+            yield Label("+ New query", classes="query-create")
             return
         assert self.query is not None
         q = self.query
@@ -775,7 +775,7 @@ class QueriesBrowser(DestinationScreen):
         Binding("enter", "confirm", "Open", priority=True),
         Binding("backspace", "delete_query", "Delete"),
         Binding("delete", "delete_query", "Delete", show=False),
-        Binding("n", "create", "New from workspace", show=False),
+        Binding("n", "create", "New query", show=False),
         Binding("a", "annotate", "Annotate", show=False),
     ]
 
@@ -836,7 +836,7 @@ class QueriesBrowser(DestinationScreen):
     def footer_action_keys(self) -> list[str]:
         return [
             "[bold]enter[/bold] open",
-            "[bold]n[/bold] from workspace",
+            "[bold]n[/bold] new query",
             "[bold]a[/bold] annotate",
             "[bold]backspace[/bold] delete",
         ]
@@ -844,7 +844,7 @@ class QueriesBrowser(DestinationScreen):
     def help_bindings(self) -> list[tuple[str, str]]:
         return [
             ("enter", "Open the highlighted query (or create)"),
-            ("n", "Create from the workspace bag"),
+            ("n", "Create a query from what you have collected"),
             ("a", "Edit annotations on the highlighted query"),
             ("backspace", "Delete the highlighted query"),
             ("esc", "Back to Home"),
@@ -872,12 +872,12 @@ class QueriesBrowser(DestinationScreen):
             ws = self.investigation.workspace
             empty = ws.is_empty()
             self.query_one("#queries-inspector", Static).update(
-                "Create a new query by copying the current workspace bag.\n\n"
+                "Create a query from the metrics and entities you have collected.\n\n"
                 + (
-                    "Workspace is empty — Search and collect first."
+                    "Nothing collected yet — Search and collect first."
                     if empty
-                    else f"Bag {workspace_counts_line(self.investigation)} "
-                    "will be copied. Later bag edits do not change this query."
+                    else f"{workspace_counts_line(self.investigation)} "
+                    "will be saved. Later edits do not change this query."
                 )
                 + "\n\nQueries are created, viewed, and deleted. "
                 "Editing comes later."

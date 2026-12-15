@@ -144,7 +144,7 @@ def resource_inspector_copy(resource: Any, resource_type: str) -> str:
             "",
             "[bold #4ade80]AVAILABLE ACTIONS[/]",
             "↵  Open view",
-            "Space  Add to workspace",
+            "Space  Collect",
         ]
     )
     return "\n".join(lines)

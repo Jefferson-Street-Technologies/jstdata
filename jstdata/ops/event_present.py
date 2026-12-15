@@ -398,7 +398,7 @@ def _success_body(
     if op == "workspace.add":
         return (
             "mutate",
-            "Added to workspace",
+            "Collected resources",
             _workspace_lines(inputs, artifact_data),
             None,
             [],
@@ -406,7 +406,7 @@ def _success_body(
     if op == "workspace.rm":
         return (
             "mutate",
-            "Removed from workspace",
+            "Removed resources",
             _workspace_lines(inputs, artifact_data),
             None,
             [],
@@ -619,7 +619,7 @@ def _workspace_lines(inputs: dict[str, Any], artifact_data: Any) -> list[str]:
         elif vals:
             bits.append(f"{label} {_short_id(vals)}")
     if not bits and isinstance(artifact_data, dict):
-        bits.append("Workspace updated")
+        bits.append("Resources updated")
     return _lines_nonempty(bits)
 
 

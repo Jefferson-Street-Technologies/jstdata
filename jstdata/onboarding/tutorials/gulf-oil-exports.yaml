@@ -40,8 +40,8 @@ phases:
       workspace_entity_count: 5
 
   - text: |
-      Turn your workspace into a saved query: every metric × every country.
-    do: 'g (Home)  →  5 (Queries)  →  Enter on "Create from workspace"'
+      Save a query of every metric × every country.
+    do: 'g (Home)  →  4 (Queries)  →  Enter on "New query"'
     until:
       query_count: 1
 

@@ -1860,7 +1860,7 @@ class QueryScreen(BaseScreen):
             if inv is None:
                 raise RuntimeError("No investigation loaded")
             return inv.get_query(self.query_id)
-        return Query.from_workspace(self.workspace, query_id=0, name="workspace")
+        return Query.from_workspace(self.workspace, query_id=0, name="Selection")
 
     def _render_idle(self) -> None:
         try:
@@ -3439,7 +3439,7 @@ class QueryScreen(BaseScreen):
             self.notify("Run the query first", severity="warning")
             return
         EXPORT_DIR.mkdir(parents=True, exist_ok=True)
-        tag = f"q{self.query_id}" if self.query_id is not None else "workspace"
+        tag = f"q{self.query_id}" if self.query_id is not None else "query"
         path = EXPORT_DIR / f"{tag}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
         path.write_text(records_to_csv(self._records), encoding="utf-8")
         self.notify(f"Wrote {path}")
@@ -3630,7 +3630,7 @@ class QueryScreen(BaseScreen):
             labels=labels,
         )
         if not added:
-            self.notify("Already in workspace", severity="warning")
+            self.notify("Already collected", severity="warning")
             return
         self.notify("Collected " + ", ".join(added))
 
@@ -3792,7 +3792,7 @@ QUERY_VIEW = register(
             ActionArgument(
                 name="query_id",
                 type="integer",
-                description="Saved query id (omit to run the workspace bag)",
+                description="Saved query id",
             ),
         ),
         bindings=(

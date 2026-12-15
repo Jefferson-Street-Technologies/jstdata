@@ -780,7 +780,7 @@ def _workspace_panel(
         return None
     return QueryPanel(
         query_id=0,
-        label="Workspace",
+        label="Collected",
         observation=inv.annotations,
         charts=charts,
         key=_panel_key(inv.id, 0),
@@ -847,7 +847,7 @@ def build_preview_model(
             panels.append(panel)
 
     if not panels:
-        _emit(progress, "Falling back to workspace basket…")
+        _emit(progress, "Falling back to collected series…")
         workspace = _workspace_panel(
             client,
             inv,
@@ -861,7 +861,7 @@ def build_preview_model(
     if not panels:
         raise InvestigationError(
             f"Investigation {inv_id!r} has nothing to preview "
-            "(need metric×entity queries, series queries, or a workspace basket)."
+            "(need a metric×entity query or a series query)."
         )
 
     tab = InvestigationTab(

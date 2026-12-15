@@ -115,7 +115,7 @@ def iter_leaf_commands(
             seen: set[int] = set()
             for name in sorted(cmd.list_commands(ctx)):
                 sub = cmd.get_command(ctx, name)
-                if sub is None:
+                if sub is None or getattr(sub, "hidden", False):
                     continue
                 # Skip Click aliases that point at the same command object.
                 sub_id = id(sub)

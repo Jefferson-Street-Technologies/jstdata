@@ -17,14 +17,14 @@ from .model import ROOT_ACTION_ID, Investigation
 DEST_RECENT = "recent"
 DEST_SEARCH = "search"
 DEST_ACTIONS = "actions"
-DEST_WORKSPACE = "workspace"
 DEST_QUERIES = "queries"
+# Legacy screen id. Not a Home destination and not offered in the palette.
+DEST_WORKSPACE = "workspace"
 
 DEST_IDS: tuple[str, ...] = (
     DEST_RECENT,
     DEST_SEARCH,
     DEST_ACTIONS,
-    DEST_WORKSPACE,
     DEST_QUERIES,
 )
 
@@ -33,7 +33,7 @@ GOTO_PREFIX = "goto "
 
 @dataclass(frozen=True)
 class Destination:
-    """One of Home's five permanent destinations."""
+    """One of Home's permanent destinations."""
 
     id: str
     number: str
@@ -69,16 +69,8 @@ DESTINATIONS: tuple[Destination, ...] = (
         filters="Outline · Resume a view",
     ),
     Destination(
-        id=DEST_WORKSPACE,
-        number="04",
-        title="Workspace",
-        blurb="Current working set",
-        inspector="Current working set.",
-        filters="Metrics · Entities · Series",
-    ),
-    Destination(
         id=DEST_QUERIES,
-        number="05",
+        number="04",
         title="Queries",
         blurb="Saved observation queries",
         inspector="Saved observation queries.",
@@ -158,7 +150,6 @@ def is_fresh_investigation(inv: Investigation) -> bool:
 
 def inspector_copy(dest: Destination, inv: Investigation) -> str:
     """Structured inspector panel — hierarchy, not documentation."""
-    ws = inv.workspace
     nq = len(inv.queries)
     nodes = len(inv.actions)
 
@@ -181,9 +172,8 @@ def inspector_copy(dest: Destination, inv: Investigation) -> str:
             "Metrics\n"
             "Entities\n"
             "Series\n\n"
-            "[bold #888]WORKSPACE[/]\n"
-            f"{len(ws.metric)} metrics · {len(ws.entity)} entities · "
-            f"{len(ws.series)} series"
+            "[bold #888]QUERIES[/]\n"
+            f"{len(inv.queries)} saved"
         )
     elif dest.id == DEST_ACTIONS:
         label = "node" if nodes == 1 else "nodes"
@@ -192,22 +182,13 @@ def inspector_copy(dest: Destination, inv: Investigation) -> str:
             "[bold #888]OUTLINE[/]\n"
             f"{nodes} {label}                     Enter to resume"
         )
-    elif dest.id == DEST_WORKSPACE:
-        body = (
-            f"{dest.inspector}\n\n"
-            "[bold #888]BAG[/]\n"
-            f"{len(ws.metric)} metrics\n"
-            f"{len(ws.entity)} entities\n"
-            f"{len(ws.series)} series\n\n"
-            "[#888]Enter to inspect · Backspace to remove[/]"
-        )
     else:
         label = "query" if nq == 1 else "queries"
         body = (
             f"{dest.inspector}\n\n"
             "[bold #888]SAVED[/]\n"
             f"{nq} {label}                      Enter to open\n"
-            "Create from workspace"
+            "New query"
         )
 
     body += "\n\n" + annotations_panel(
@@ -218,7 +199,7 @@ def inspector_copy(dest: Destination, inv: Investigation) -> str:
         body += (
             "\n\n[bold #4ade80]Start exploring[/]\n"
             "[#aaa]Search for a company, metric, or economic series. "
-            "Add resources to your workspace, then create a query.[/]\n"
+            "Search for a company, metric, or series, then save a query.[/]\n"
             "[#aaa]New here? Press [bold #e0e0e0]t[/] for a guided tutorial.[/]"
         )
     return body
@@ -393,7 +374,7 @@ def list_palette_items(
     items.append(
         PaletteItem(
             label="Go Home",
-            detail="Return to the five destinations",
+            detail="Return to Home",
             line=f"{GOTO_PREFIX}home",
             kind="dest",
         )
@@ -414,14 +395,6 @@ def list_palette_items(
                     kind="query",
                 )
             )
-        items.append(
-            PaletteItem(
-                label="Create query from workspace",
-                detail="Snapshot the bag as a saved query",
-                line="query",
-                kind="command",
-            )
-        )
     # Existing vim-grammar commands (labels, not a second dispatcher).
     from .commands import COMMANDS
 

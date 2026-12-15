@@ -25,7 +25,7 @@ def test_agent_guide_cli():
                   "jst open SESSION_ID", "--format json"):
         assert token in out
     assert "## Workspaces" not in out
-    assert "jst actions workspace add" not in out.split("## CLI commands")[0]
+    assert "jst actions workspace" not in out
 
 
 def test_agent_guide_hyphenated_is_deprecated():

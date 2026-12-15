@@ -214,7 +214,7 @@ class TableScreen(BaseScreen):
         ctx = self._resolved_input_context()
         query = Query(
             id=0,
-            name="Workspace",
+            name="Selection",
             metric=ctx.metric,
             entity=ctx.entity,
             series=ctx.series,
@@ -707,7 +707,7 @@ class TableScreen(BaseScreen):
     def compose_body(self) -> ComposeResult:
         if self._research:
             yield from self._compose_research_controls()
-        status = "" if self._research else "Workspace · press r to load"
+        status = "" if self._research else "Press r to load"
         yield Static(status, id="research-result", markup=False)
         yield Static("", id="focus-strip", markup=False)
         yield DataTable(id="research-grid", cursor_type="row", zebra_stripes=True)

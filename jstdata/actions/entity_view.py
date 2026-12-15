@@ -197,7 +197,7 @@ class EntityScreen(BaseScreen):
         Binding("R", "focus_relations", "Relations tab", show=False),
         Binding("L", "focus_releases", "Releases tab", show=False),
         Binding("space", "collect", "Collect highlighted metric", show=False),
-        Binding("a", "collect_self", "Add this entity to workspace", show=False),
+        Binding("a", "collect_self", "Collect this entity", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -437,7 +437,7 @@ class EntityScreen(BaseScreen):
         if not ctx.entity:
             self.query_one("#entity-title", Label).update("No entity selected")
             self.query_one("#entity-meta", Static).update(
-                "Search [/] and open an entity, or stage one into the workspace."
+                "Search [/] and open an entity."
             )
             self.query_one("#entity-status", Static).update("")
             return
@@ -514,7 +514,7 @@ class EntityScreen(BaseScreen):
                 keys.append("[bold]enter[/bold] open")
         else:
             keys.append("[bold]r[/bold] load")
-        keys.append("[bold]a[/bold] workspace")
+        keys.append("[bold]a[/bold] collect")
         return keys
 
     def footer_status(self) -> list[str]:
@@ -603,6 +603,9 @@ class EntityScreen(BaseScreen):
             self.query_one("#metrics-list", ListView).focus()
             self._pane = "metrics"
             self.refresh_footer()
+            return
+        # The screen binding replaces shell Esc; continue one level back.
+        self.action_shell_escape()
 
     def action_cycle_pane(self) -> None:
         if isinstance(self.focused, Input):
@@ -657,7 +660,7 @@ class EntityScreen(BaseScreen):
             labels={self._entity_id: self._label or self._entity_id},
         )
         if not added:
-            self.notify(f"{self._entity_id} already in workspace", severity="warning")
+            self.notify(f"{self._entity_id} already collected", severity="warning")
             return
         self.notify(f"Added entity {self._label or self._entity_id}")
 
@@ -685,7 +688,7 @@ class EntityScreen(BaseScreen):
             labels={metric.id: metric.name or metric.id},
         )
         if not added:
-            self.notify(f"{metric.id} already in workspace", severity="warning")
+            self.notify(f"{metric.id} already collected", severity="warning")
             return
         self.notify(f"Collected metric {metric.name or metric.id}")
 
@@ -1161,12 +1164,12 @@ ENTITY_VIEW = register(
             ActionBinding(
                 "a",
                 "collect_self",
-                "Add this entity to the workspace",
+                "Collect this entity",
             ),
             ActionBinding(
                 "space",
                 "collect",
-                "Collect highlighted metric into the workspace",
+                "Collect the highlighted metric",
             ),
         ),
         example=(
