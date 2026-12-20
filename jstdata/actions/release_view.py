@@ -8,6 +8,7 @@ and units.
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -19,10 +20,30 @@ from textual.widgets import Label, ListItem, ListView, Static
 
 from ..client import JSTDataClient
 from ..investigation.model import ResearchContext, Workspace
-from ..models import TimeSeries
+from ..models import Release, TimeSeries
 from .base import ActionBinding, ActionSpec, label_for, register
 from .query_view import format_value
 from .screen import BaseScreen
+
+_INGESTED_SUFFIX = re.compile(r"\s*\(ingested\s+\d{4}-\d{2}-\d{2}\)\s*$", re.I)
+
+
+def release_heading(release: Release) -> tuple[str, str]:
+    """Title and meta for a release. Never the raw id.
+
+    Title is the release label. Meta is the date and source from the same
+    payload. Either string is empty when that field is missing or is only the id.
+    """
+    title = _INGESTED_SUFFIX.sub("", (release.label or "").strip()).strip()
+    if title == release.id:
+        title = ""
+    bits: list[str] = []
+    if getattr(release, "release_date", None):
+        bits.append(release.release_date.isoformat())
+    source = (release.source or "").strip()
+    if source and source != release.id:
+        bits.append(source)
+    return title, " · ".join(bits)
 
 
 @dataclass(frozen=True)
@@ -105,12 +126,12 @@ class ReleaseScreen(BaseScreen):
 
     DEFAULT_CSS = """
     #release-body { height: 1fr; padding: 1 3 0 3; }
-    #release-kicker { color: #4ade80; text-style: bold; height: 1; }
-    #release-title { color: #e0e0e0; text-style: bold; height: 1; margin-bottom: 1; }
-    #release-meta { color: #888; height: auto; margin-bottom: 1; }
-    #release-status { color: #888; height: 1; margin-bottom: 1; }
+    #release-kicker { color: $accent; text-style: bold; height: 1; }
+    #release-title { color: $foreground; text-style: bold; height: 1; margin-bottom: 1; }
+    #release-meta { color: $foreground-muted; height: auto; margin-bottom: 1; }
+    #release-status { color: $foreground-muted; height: 1; margin-bottom: 1; }
     #release-header {
-        color: #4ade80;
+        color: $accent;
         text-style: bold;
         height: 1;
         margin-bottom: 1;
@@ -118,7 +139,7 @@ class ReleaseScreen(BaseScreen):
     }
     #release-list {
         height: 1fr;
-        background: #0a0a0a;
+        background: $background;
         padding: 0 0 1 0;
     }
     ReleaseMetricItem {
@@ -128,12 +149,12 @@ class ReleaseScreen(BaseScreen):
         width: 100%;
         padding: 0 2;
         margin: 0 0 1 0;
-        border-left: solid #222;
-        background: #0f0f0f;
+        border-left: solid $border-blurred;
+        background: $surface;
     }
     ListView > ListItem.--highlight {
-        background: #111a14;
-        border-left: solid #4ade80;
+        background: $surface-active;
+        border-left: solid $accent;
     }
     .rel-metric-card {
         width: 100%;
@@ -142,7 +163,7 @@ class ReleaseScreen(BaseScreen):
     }
     .rel-metric-name {
         width: 100%;
-        color: #e0e0e0;
+        color: $foreground;
         text-style: bold;
         height: 1;
         margin-top: 0;
@@ -152,10 +173,10 @@ class ReleaseScreen(BaseScreen):
         height: 1;
         margin-top: 1;
     }
-    .rel-metric-value { width: auto; color: #86efac; height: 1; }
-    .rel-metric-units { width: 1fr; color: #888; height: 1; }
-    ListView > ListItem.--highlight .rel-metric-name { color: #f5f5f5; }
-    ListView > ListItem.--highlight .rel-metric-value { color: #bbf7d0; }
+    .rel-metric-value { width: auto; color: $accent; height: 1; }
+    .rel-metric-units { width: 1fr; color: $foreground-muted; height: 1; }
+    ListView > ListItem.--highlight .rel-metric-name { color: $foreground; }
+    ListView > ListItem.--highlight .rel-metric-value { color: $accent; }
     """
 
     def __init__(
@@ -171,6 +192,7 @@ class ReleaseScreen(BaseScreen):
         self.workspace = workspace
         self._input_context = input_context
         self._release_id: Optional[str] = None
+        self._heading = ""
         self._rows: list[ReleaseMetricRow] = []
         self._loaded = False
 
@@ -210,28 +232,61 @@ class ReleaseScreen(BaseScreen):
             return
         self._release_id = ctx.release[0]
         labels = getattr(self.app, "labels", {}) or {}
-        title = label_for(labels, self._release_id) or self._release_id
-        self.query_one("#release-kicker", Label).update(
-            f"RELEASE / {self._release_id}"
-        )
-        self.query_one("#release-title", Label).update(title)
-        bits: list[str] = []
-        if ctx.entity:
-            bits.append(f"entity  {', '.join(ctx.entity[:3])}")
-        if ctx.metric:
-            bits.append(
-                f"context metric  {', '.join(ctx.metric[:3])}  "
-                "(load still returns all metrics on this release)"
-            )
-        self.query_one("#release-meta", Static).update(
-            "\n".join(bits) if bits else "Filter: release_id only · /query"
-        )
+        self._apply_heading(self._display_label(label_for(labels, self._release_id)))
+        self._load_release_heading()
         self.query_one("#release-list", ListView).focus()
 
+    def _display_label(self, raw: str | None) -> str:
+        text = _INGESTED_SUFFIX.sub("", (raw or "").strip()).strip()
+        if not text or text == self._release_id:
+            return ""
+        return text
+
+    def _apply_heading(self, title: str, meta: str = "") -> None:
+        self._heading = title
+        title_w = self.query_one("#release-title", Label)
+        title_w.update(title)
+        title_w.display = bool(title)
+        meta_w = self.query_one("#release-meta", Static)
+        meta_w.update(meta)
+        meta_w.display = bool(meta)
+        self.query_one("#release-kicker", Label).update("RELEASE")
+
+    def shell_breadcrumb(self) -> str:
+        return self._heading or "Release"
+
+    @work(exclusive=True, group="release-heading")
+    async def _load_release_heading(self) -> None:
+        release_id = self._release_id
+        fetch = getattr(self.client, "get_release", None)
+        if not release_id or not callable(fetch):
+            return
+        try:
+            release = await asyncio.to_thread(fetch, release_id)
+        except Exception:
+            return
+        if release_id != self._release_id or not isinstance(release, Release):
+            return
+        title, meta = release_heading(release)
+        if not title:
+            title = self._heading
+        self._apply_heading(title, meta)
+        if title and hasattr(self.app, "remember_label"):
+            self.app.remember_label(release_id, title)
+        tabs = getattr(self.app, "shell_tabs", None)
+        tab = tabs.get(f"release:{release_id}") if tabs is not None else None
+        if tab is not None and title and (
+            not tab.label or release_id.startswith(tab.label)
+        ):
+            tab.label = title[:28]
+            refresh = getattr(self.app, "refresh_shell_chrome", None)
+            if callable(refresh):
+                refresh()
+
     def footer_action_keys(self) -> list[str]:
-        keys = ["[bold #e0e0e0]r[/] [#888]load[/]"]
+        keys = ["[bold]r[/] [dim]load[/]"]
         if self._loaded:
-            keys.append("[bold #e0e0e0]j[/]/[bold #e0e0e0]k[/] [#888]move[/]")
+            keys.append("[bold]j[/]/[bold]k[/] [dim]move[/]")
         return keys
 
     def bug_report_snapshot(self) -> dict[str, Any]:
@@ -279,7 +334,7 @@ class ReleaseScreen(BaseScreen):
         if not rows:
             header.display = False
             list_view.append(
-                ListItem(Label("No observations for this release_id."))
+                ListItem(Label("No observations for this release."))
             )
             return
         header.display = True
@@ -324,10 +379,7 @@ class ReleaseScreen(BaseScreen):
             ):
                 self.app.remember_label(row.entity_id, row.entity_label)
         n = len(rows)
-        status.update(
-            f"Loaded · {n} metric{'s' if n != 1 else ''} · "
-            f"release_id={release_id}"
-        )
+        status.update(f"Loaded · {n} metric{'s' if n != 1 else ''}")
         self.refresh_footer()
 
 

@@ -50,10 +50,7 @@ def test_draft_then_save_ladder(tmp_path: Path):
     assert again.queries[1].in_report is True
 
 
-def test_sidebar_refresh_splits_drafts_and_saved():
-    sidebar = ResearchSidebar()
-    # Compose requires an app; exercise data helper via mounting is heavy —
-    # validate TabBar / Header text helpers instead.
+def test_shell_widgets_show_and_number_available_tabs():
     header = ProjectHeader()
     header.set_project("Homebuilders")
     assert header._title == "Homebuilders"
@@ -79,22 +76,18 @@ def test_sidebar_refresh_splits_drafts_and_saved():
     assert single.has_class("-empty") or len(single._order) == 1
 
     pane = PaneBar()
-    pane._paint()
-    painted = str(pane.render())
-    assert "Home" in painted
-    assert "Search" in painted
-    assert "Commands" in painted
-    assert "+" in painted
+    pane.set_tabs([], labels={}, active=None)
+    assert pane.display is False
+    assert pane.start_jump() is False
 
     pane.set_tabs(
         ["only"],
         labels={"only": "Only"},
         active="only",
     )
-    painted = str(pane.render())
-    assert "Only" in painted
-    assert "×" not in painted  # sole tab cannot close
-    assert "+" in painted
+    assert pane.display is True
+    assert pane.start_jump() is True
+    assert pane._jump_targets == ["only"]
 
     pane.set_tabs(
         ["fundamentals", "peers"],
@@ -102,12 +95,8 @@ def test_sidebar_refresh_splits_drafts_and_saved():
         active="peers",
         marks={"peers": "●"},
     )
-    painted = str(pane.render())
-    assert "Fundamentals" in painted
-    assert "Peers" in painted
-    assert "×" in painted
-    assert pane.start_jump() is True
-    assert pane._jumping is True
+    assert pane._jump_targets == ["fundamentals", "peers"]
+    assert pane.cancel_jump() is True
 
 
 def test_hidden_header_input_does_not_block_jump_bindings():
@@ -164,3 +153,68 @@ def test_hidden_header_input_does_not_block_jump_bindings():
     app = Pilot()
     app.run()
     assert app.ok
+
+
+def test_research_sidebar_compose_has_no_workspace_or_current_query():
+    import inspect
+
+    from jstdata.investigation.shell import widgets as shell_widgets
+    from jstdata.investigation.shell.widgets import ResearchSidebar
+
+    sidebar = ResearchSidebar()
+    assert hasattr(sidebar, "toggle_query_expand")
+    assert hasattr(sidebar, "_expanded_query_ids")
+    assert not hasattr(sidebar, "refresh_workspace")
+    # Workspace / CURRENT QUERY blocks removed from compose source.
+    src = inspect.getsource(ResearchSidebar.compose)
+    assert "sidebar-query-list" in src
+    assert "sidebar-note-list" in src
+    assert "Views" not in src
+    assert "sidebar-ws-list" not in src
+    assert "sidebar-compose-list" not in src
+    assert "CURRENT QUERY" not in src
+    assert "Workspace" not in src
+    # Expandable query row accepts expanded=
+    assert "expanded" in inspect.signature(
+        shell_widgets._SidebarQueryRow.__init__
+    ).parameters
+
+
+def test_query_pick_drawer_lists_new_and_existing():
+    from jstdata.investigation.query_pick_drawer import (
+        QueryPickDrawer,
+        _QueryPickRow,
+    )
+
+    drawer = QueryPickDrawer(
+        [
+            {
+                "id": 1,
+                "name": "Air Products",
+                "in_report": True,
+                "empty": False,
+                "entities": [("cik:2969", "Air Products")],
+                "metrics": [("revenues", "Revenues")],
+                "series": [],
+            }
+        ],
+        resource_type="metric",
+        resource_id="revenues",
+        resource_label="Revenues",
+    )
+    assert drawer.resource_id == "revenues"
+    assert any(b.key == "n" for b in drawer.BINDINGS)
+    # Row helpers
+    neu = _QueryPickRow(query_id=None, name="New query", is_new=True)
+    assert neu.is_new is True
+    existing = _QueryPickRow(query_id=1, name="Air Products")
+    assert existing.query_id == 1
+
+
+def test_sidebar_start_jump_refuses_when_collapsed():
+    sidebar = ResearchSidebar()
+    sidebar.sidebar_collapsed = True
+    # Without an app, notify is swallowed; jump must still no-op.
+    sidebar.start_jump("queries")
+    assert sidebar._jump_kind is None
+    assert sidebar.sidebar_collapsed is True

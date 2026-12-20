@@ -41,7 +41,7 @@ actions:
   description: >-
     Plain Bagel demo — hyperscaler debt.
 
-    Workspace holds four CIKs (Alphabet, Microsoft, Meta, Amazon) and debt /
+    Four CIKs (Alphabet, Microsoft, Meta, Amazon) and debt /
     cash / capex metrics. Query 1 is the cartesian latest-value pull.
 
     Demo loop:

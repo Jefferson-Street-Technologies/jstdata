@@ -17,7 +17,7 @@ _TYPING = (
 
 _HOME = {
     None: (
-        'Press "/" to search, "Q"/"w" to jump Queries or Workspace. '
+        'Press "/" to search, "Q" to jump Queries. '
         '"t" opens tutorials.'
     ),
     "recent": (
@@ -25,15 +25,11 @@ _HOME = {
         'and "Enter" to open one.'
     ),
     "search": (
-        'Press "Space" to collect the highlighted result, or "Enter" to open it. '
+        'Press "Space" to collect onto the query, or "Enter" to open it. '
         'Press "/" to search again.'
     ),
     "actions": (
         'Views in this investigation. Press "Enter" to reopen one.'
-    ),
-    "workspace": (
-        'Collected resources. Press "Enter" to open one, or build a query '
-        'from the workspace.'
     ),
     "queries": (
         'One draft lives in the sidebar. Press "s" to save it into the report.'
@@ -41,49 +37,77 @@ _HOME = {
 }
 
 _SCREENS = {
+    "ResearchOverview": (
+        'Press "N" to start a query, or choose one in the query rail. '
+        'Press ":" to add Notes or queries to the Investigation.'
+    ),
     "ResearchRootScreen": (
-        'Overview of this investigation. Click a sidebar query to open it, '
-        'or press "Q" then a digit to jump. "w" jumps workspace. "/" searches.'
+        'Overview. Press "N" for a new query. '
+        '"Q" jumps queries; "/" searches.'
     ),
     "MetricScreen": (
-        'Tab switches Entities / Definition. "Enter" on an entity opens a draft '
-        'chart. "f" filters; "a" adds this metric to the workspace.'
+        'Tab switches Definition / Observations / Entities / Releases. "Enter" on an entity opens '
+        'a Data view; on a release opens that filing. "f" filters. '
+        'Press "a" or Add to query to put this metric on a query.'
     ),
     "EntityScreen": (
-        'Tab switches Metrics / Relationships. "Enter" on a metric opens a draft '
-        'chart. "f" filters metrics; "a" adds this entity to the workspace.'
+        'Tab switches Metrics / Observations / Relationships / Releases. "Enter" on a metric opens '
+        'a Data view; on a release opens that filing. "f" filters metrics. '
+        'Press "a" or Add to query to put this entity on a query.'
     ),
     "MetricsScreen": (
-        'Press "r" to load metrics. "Space" collects; "Enter" opens one.'
+        'Press "r" to load metrics. "Space" adds to a query; "Enter" opens one.'
     ),
     "QueryScreen": (
-        'Current query is in the sidebar: "E"/"M"/"S" add; "r" refreshes. '
-        'Legend chips show or hide series ("j"/"k", Enter). Tabs switch '
-        'Chart/Table ("c"/"t"). Table Enter opens a release.'
+        'Legacy chart workbench. Prefer Research tables: open a query from the '
+        'sidebar for TS/CS/MM kinds.'
     ),
     "SeriesScreen": (
-        '"Enter" or "p" plots this series. "m"/"e" open the parent metric or entity.'
+        'Press "Enter" to create a query for this series. Use "m" or "e" for metadata.'
     ),
     "TableScreen": (
-        'Press "r" to load values. "Enter" on a cell opens the entity or metric.'
+        'The view updates when selections change. Use the CS/TS/MM controls for layout. '
+        'Press "s" to save the view as a Note.'
+    ),
+    "NotesScreen": (
+        'Press "n" for a new note. Cites are series/time filters, not value snapshots. '
+        'Press "Enter" to open its view or "e" to edit the same Note.'
+    ),
+    "DataHubScreen": (
+        'Entities, Metrics, and Releases are the catalog tabs. Press "e", "m", or "l" '
+        'to switch, and "Enter" to open a tile. Press "/" to search. '
+        'Use Previous and Next to move through the list.'
+    ),
+    "LatestObservationsScreen": (
+        'Click a column heading to sort. "Esc" returns to the catalog.'
+    ),
+    "LatestObservationsPanel": (
+        'Click a column heading to sort the latest observations.'
+    ),
+    "HistoryScreen": (
+        'Activity trail for this Session — no query list here. Press "u" to undo '
+        'the last save; "a" filters actors; "r" reruns a data request.'
     ),
     "ReleaseScreen": (
         'Press "r" to load this release\'s details.'
     ),
     "WorkspaceScreen": (
-        'Press "/" to search and collect into the workspace.'
+        'Press "/" to search and collect onto the active query.'
     ),
     "DiscoverScreen": (
-        '"Enter" previews numbers; "Space" collects; "/" filters.'
+        '"Enter" previews numbers; "Space" collects onto the query; "/" filters.'
     ),
     "RankScreen": (
         'Highlight a metric to rank by it, then "Enter" on a row to collect.'
     ),
     "WorkspaceDrawer": (
-        'Workspace drawer. "j"/"k" move; "Esc" closes.'
+        'Press "Esc", then "Q" for queries.'
     ),
     "SearchDrawer": (
-        'Type to search. "Space" collects; "Esc" closes.'
+        'Type to search. "Space" adds to a query (on Data, pick which); "Esc" closes.'
+    ),
+    "QueryPickDrawer": (
+        'Choose which query gets this resource, or "n" / New query. "Esc" cancels.'
     ),
     "CommandPalette": (
         'Type a command and press "Enter". "tips on" restores contextual tips. '
@@ -92,7 +116,7 @@ _SCREENS = {
 }
 
 _FALLBACK = (
-    'Press "/" to search, "Q"/"w" to jump the sidebar, "Ctrl+o" to go back, '
+    'Press "/" to search, "Q" to jump queries, "Ctrl+o" to go back, '
     '":" for commands, or "?" for keys.'
 )
 
@@ -106,7 +130,7 @@ def _count(n: int, one: str, many: str) -> str:
 
 
 def next_step_nudge(snap: CoachSnapshot) -> str | None:
-    """Suggest the next thing to collect, based on what's in the workspace."""
+    """Suggest the next thing to collect onto the query."""
     n_ent, n_met = len(snap.entities), len(snap.metrics)
     in_search = snap.screen == "HomeScreen" and snap.home_dest == "search"
     if in_search:
@@ -134,15 +158,14 @@ def next_step_nudge(snap: CoachSnapshot) -> str | None:
             f"You have {_count(n_met, 'metric', 'metrics')} and "
             f"{_count(n_ent, 'entity', 'entities')}, enough to compare."
         )
-        # Home only binds "c" (query from workspace) on Workspace and Queries.
-        if snap.home_dest in ("workspace", "queries"):
-            return f'{have} Press "c" to turn them into a query and see the numbers.'
+        if snap.home_dest == "queries":
+            return f'{have} Press "c" to open the draft as a Research table.'
         if snap.home_dest == "search":
             return (
-                f'{have} Keep adding with "Space", or press "2" for Workspace '
-                "and build a query from there."
+                f'{have} Keep adding with "Space", or press "Q" for Queries '
+                "and open the draft."
             )
-        return f'{have} Press "2" to review the workspace and build a query.'
+        return f'{have} Press "Q" to open Queries and review the draft.'
     return None
 
 

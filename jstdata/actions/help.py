@@ -79,7 +79,7 @@ class HelpScreen(ModalScreen):
             yield Label(
                 "Investigation keys: : palette (fuzzy + Tab cycle) · g home · "
                 "esc back · n/p siblings · N/P depth · ↑↓←→ same · dd delete "
-                "subtree · :workspace drawer · q quit.",
+                "subtree · q quit.",
                 id="help-note",
             )
             if not self.action_bindings:

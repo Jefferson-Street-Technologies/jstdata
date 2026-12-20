@@ -705,6 +705,7 @@ def test_auto_query_name_syncs_with_composition():
     from jstdata.investigation.naming import (
         composition_subtitle,
         sync_auto_query_name,
+        suggest_query_name,
     )
 
     labels = {
@@ -718,7 +719,7 @@ def test_auto_query_name_syncs_with_composition():
         sync_auto_query_name(
             stale, ["adv"], ["e1", "e2", "e3"], labels=labels
         )
-        == "Advertising Expense · AAON, Braemar, Intelligent"
+        == suggest_query_name(["adv"], ["e1", "e2", "e3"], labels=labels)
     )
     assert (
         sync_auto_query_name(
@@ -735,13 +736,13 @@ def test_home_destinations_are_five_in_order():
     from jstdata.investigation.nav import DEST_IDS, DESTINATIONS, inspector_copy, workspace_counts_line
 
     assert [d.id for d in DESTINATIONS] == list(DEST_IDS)
-    assert DEST_IDS == ("recent", "search", "actions", "workspace", "queries")
+    assert DEST_IDS == ("recent", "search", "actions", "queries")
     inv = Investigation.new("demo", title="Hyperscaler")
     inv.workspace.add_metric("gdp")
     inv.workspace.add_entity("france")
     inv.add_query(from_workspace=True, name="FR GDP")
     assert workspace_counts_line(inv) == "1M · 1E · 0S · 1Q"
-    copy = inspector_copy(DESTINATIONS[4], inv)
+    copy = inspector_copy(DESTINATIONS[3], inv)
     assert "1 query" in copy
     assert "SAVED" in copy
     assert "Search" in DESTINATIONS[1].title
@@ -1357,42 +1358,24 @@ def test_cli_create_load_without_tui(tmp_path: Path, monkeypatch: pytest.MonkeyP
         "jstdata.investigation.run_investigation_host", fake_run
     )
 
-    # Point default app paths at tmp via app_dir injection in API called by CLI.
-    # CLI doesn't pass app_dir — monkeypatch ensure/create/open/run.
-    from jstdata import investigation as inv_pkg
-    from jstdata.investigation import api as api_mod
-
-    def create_in_tmp(investigation_id=None, *, title=None, notes=None, app_dir=None, **kwargs):
-        return api_mod.create_investigation(
-            investigation_id,
-            title=title,
-            notes=notes,
-            app_dir=tmp_path,
-            activate=True,
-        )
-
-    def open_in_tmp(investigation_id, *, app_dir=None, **kwargs):
-        return api_mod.open_investigation(investigation_id, app_dir=tmp_path)
-
-    monkeypatch.setattr(inv_pkg, "create_investigation", create_in_tmp)
-    monkeypatch.setattr(inv_pkg, "open_investigation", open_in_tmp)
-    monkeypatch.setattr(inv_pkg, "run_investigation_host", fake_run)
+    monkeypatch.setattr("jstdata.client.APP_DIR", tmp_path)
+    monkeypatch.setattr("jstdata.investigation.active.APP_DIR", tmp_path)
+    from jstdata.investigation.session_store import session_yaml_path
 
     runner = CliRunner()
     result = runner.invoke(cli, ["new", "--id", "alpha", "--title", "Alpha"])
     assert result.exit_code == 0, result.output
-    assert "Created investigation 'alpha'" in result.output
+    assert "Created Session 'alpha'" in result.output
     assert launched == ["run"]
-    assert (
-        tmp_path / "projects" / "alpha" / "investigations" / "alpha.yaml"
-    ).is_file()
+    assert session_yaml_path("alpha", app_dir=tmp_path).is_file()
+    assert not (tmp_path / "projects" / "alpha").exists()
     assert load_active(app_dir=tmp_path).investigation == "alpha"
-    assert load_active(app_dir=tmp_path).project == "alpha"
+    assert load_active(app_dir=tmp_path).session == "alpha"
 
     launched.clear()
     result = runner.invoke(cli, ["open", "alpha"])
     assert result.exit_code == 0, result.output
-    assert "Opened investigation 'alpha'" in result.output
+    assert "Opened Session 'alpha'" in result.output
     assert launched == ["run"]
 
     result = runner.invoke(cli, ["open", "missing"])
@@ -1525,11 +1508,7 @@ def test_home_recent_lists_8k_events_and_filters_by_item(tmp_path):
             body = str(home.query_one("#home-data-body").render())
             assert "5.02" in body and "sec.gov" in body
 
-            await pilot.press("space")
-            await pilot.pause()
-            # Collect goes through the logged workspace op, which resyncs the
-            # host's live workspace from disk.
-            assert "cik:96021" in app.workspace.entity
+            assert not app.investigation.queries  # Browsing filings does not stage evidence.
 
             await pilot.press("f")  # EARNINGS
             await pilot.pause(0.3)

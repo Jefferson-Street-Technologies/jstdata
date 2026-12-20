@@ -21,7 +21,7 @@ from .project_store import list_projects, load_project
 class ProjectRowData:
     project_id: str
     title: str
-    inv_count: int
+    inv_count: int | None
     active: bool
 
 
@@ -32,13 +32,10 @@ class ProjectRow(ListItem):
 
     def compose(self) -> ComposeResult:
         mark = "* " if self.data.active else "  "
-        detail = (
-            f"   {self.data.project_id}"
-            + (
-                f"  ·  {self.data.inv_count} investigation"
-                f"{'' if self.data.inv_count == 1 else 's'}"
-            )
-        )
+        count = self.data.inv_count
+        detail = f"   {self.data.project_id}"
+        if count is not None:
+            detail += f"  ·  {count} investigation{'' if count == 1 else 's'}"
         yield Label(
             Text(f"{mark}{self.data.title}"),
             classes="proj-title",
@@ -114,18 +111,21 @@ class ProjectPickerApp(App[Optional[str]]):
         rows: list[ProjectRowData],
         *,
         active_project: Optional[str] = None,
+        label: str = "Projects",
     ) -> None:
         super().__init__()
         self.rows = rows
         self.active_project = active_project
+        self.TITLE = f"jst {label.lower()}"
+        self.label = label
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=False)
         with Vertical(id="picker-body"):
-            yield Label("PROJECTS", id="picker-heading")
+            yield Label(self.label, id="picker-heading")
             if not self.rows:
                 yield Static(
-                    "No projects yet. Create one with `jst new`.",
+                    "Nothing here yet. Create a Session with `jst new`.",
                     id="picker-empty",
                     markup=False,
                 )
@@ -209,4 +209,17 @@ def run_project_picker(
     """Open the picker TUI; return selected project id or None if cancelled."""
     rows = load_project_rows(app_dir=app_dir, active_project=active_project)
     app = ProjectPickerApp(rows, active_project=active_project)
+    return app.run()
+
+
+def run_session_picker(*, app_dir: Optional[Path] = None, active_session: str | None = None) -> str | None:
+    from .session_store import list_sessions, try_load_session
+    from .shell.themes import register_shell_themes
+
+    rows = []
+    for sid in list_sessions(app_dir=app_dir):
+        session = try_load_session(sid, app_dir=app_dir)
+        rows.append(ProjectRowData(sid, session.title if session else sid, None, sid == active_session))
+    app = ProjectPickerApp(rows, active_project=active_session, label="Sessions")
+    register_shell_themes(app)
     return app.run()

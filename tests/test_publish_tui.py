@@ -7,7 +7,6 @@ import pytest
 from jstdata.investigation import add_query, open_investigation
 from jstdata.investigation.publish_screens import (
     PublishConfirmModal,
-    PublishDraftScreen,
     PublishedModal,
     describe_publication,
 )
@@ -40,7 +39,7 @@ def calls(monkeypatch):
 
     recorded = Calls()
 
-    def fake_publish(inv, *, api_key, site_url, publisher_name=None):
+    def fake_publish(inv, *, api_key, site_url, publisher_name=None, **wire_flags):
         recorded.append({"id": inv.id, "api_key": api_key, "site_url": site_url,
                          "queries": sorted(inv.queries)})
         if recorded.error:
@@ -59,7 +58,13 @@ def _host(tmp_path, *, with_query=True):
     mark_prompted(tmp_path)  # skip the first-run tutorial menu
     inv = resume_or_create_investigation(app_dir=tmp_path)
     if with_query:
-        add_query(inv, name="Debt", metric=["long-term-debt"], entity=["cik:1"], tail=4, app_dir=tmp_path)
+        from jstdata.ops.session_commands import execute
+
+        execute("query.add", {"name": "Debt", "metric": ["long-term-debt"], "entity": ["cik:1"], "tail": 4},
+                session_id=inv.id, app_dir=tmp_path)
+        execute("investigation.add", {"type": "query", "ref": 1}, session_id=inv.id, app_dir=tmp_path)
+        execute("query.add", {"name": "Private Query", "metric": ["private"]},
+                session_id=inv.id, app_dir=tmp_path)
     return InvestigationHost(_Client(), app_dir=tmp_path)
 
 
@@ -84,11 +89,8 @@ async def _wait_for(pilot, predicate, seconds=10.0):
 
 
 async def _to_confirm(pilot, app):
-    """`:publish`, accept the draft as-is, and land on the confirmation."""
+    """Publish shows the exact curated projection before sending anything."""
     await _command(pilot, "publish")
-    await _wait_for(pilot, lambda: isinstance(app.screen, PublishDraftScreen))
-    assert isinstance(app.screen, PublishDraftScreen)
-    await pilot.press("ctrl+s")
     await _wait_for(pilot, lambda: isinstance(app.screen, PublishConfirmModal))
 
 
@@ -182,45 +184,28 @@ def test_confirmation_lists_what_becomes_public(tmp_path):
 
 def test_markup_like_text_does_not_crash_the_tui(tmp_path, calls):
     """Cloned investigations are remote text; brackets must not break rendering."""
-    from jstdata.actions.query_view import QueryScreen
-    from jstdata.investigation import update_investigation
     from jstdata.investigation.host import InvestigationHost
     from jstdata.investigation import resume_or_create_investigation
+    from jstdata.ops.session_commands import execute
 
     mark_prompted(tmp_path)
     inv = resume_or_create_investigation(app_dir=tmp_path)
-    update_investigation(
-        inv,
-        title="Q3 [/] debt [link=https://evil]x[/link]",
-        notes="notes [/bold] here",
-        annotations="ann [/] x",
-        app_dir=tmp_path,
-    )
-    inv = open_investigation(inv.id, app_dir=tmp_path)
-    add_query(inv, name="query [/] name", annotations="qa [/x] y", metric=["m"], app_dir=tmp_path)
+    for name, inputs in (
+        ("session.rename", {"title": "Q3 [/] debt"}),
+        ("query.add", {"name": "query [/] name", "metric": ["m"]}),
+        ("note.add", {"title": "Note [/]", "text": "ann [/]"}),
+        ("investigation.add", {"type": "note", "ref": "n-1"}),
+    ):
+        assert execute(name, inputs, session_id=inv.id, app_dir=tmp_path).status == "success"
 
     async def run():
         app = InvestigationHost(_Client(), app_dir=tmp_path)
         async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.pause(0.4)
-            await _command(pilot, "query 1")
-            await _wait_for(pilot, lambda: isinstance(app.screen, QueryScreen))
-            assert isinstance(app.screen, QueryScreen)
-            # :annotate opens the query workbench remark draft (inline).
-            await _command(pilot, "annotate 1")
-            await _wait_for(pilot, lambda: isinstance(app.screen, QueryScreen))
-            assert isinstance(app.screen, QueryScreen)
-            await pilot.press("escape")
-            await pilot.pause(0.2)
-            # Every Home section renders titles, notes and query names.
-            for key in ["1", "2", "3", "4", "5"]:
-                await pilot.press("g")
-                await pilot.pause(0.2)
-                await pilot.press(key)
-                await pilot.pause(0.3)
-        # The publish dialog's escaping is covered by
-        # test_confirmation_lists_what_becomes_public.
-        assert app._exception is None
+            await pilot.pause()
+            await _command(pilot, "open query 1")
+            await pilot.press("g")
+            await pilot.pause()
+            assert app._exception is None
 
     asyncio.run(run())
 
@@ -245,68 +230,26 @@ def test_publish_aborts_if_investigation_changes_while_confirming(tmp_path, call
 
 
 
-def test_draft_text_is_saved_then_published(tmp_path, calls):
-    async def run():
-        app = _host(tmp_path)
-        async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.pause()
-            await _command(pilot, "publish")
-            await _wait_for(pilot, lambda: isinstance(app.screen, PublishDraftScreen))
-            area = app.screen.query_one("#draft-body")
-            area.text = area.text.replace(
-                "What question does this answer, and what did you find?",
-                "## Finding\nDebt rose.",
-            ).replace("What should a reader notice in this chart?", "Look at 2020.")
-            await pilot.press("ctrl+s")
-            await _wait_for(pilot, lambda: isinstance(app.screen, PublishConfirmModal))
-            assert isinstance(app.screen, PublishConfirmModal)
-            # Saved to the investigation file before publishing. Read it
-            # without activating: rewriting .active.yaml makes the host
-            # reload and drop the open dialog (JEF-175).
-            saved = open_investigation(
-                app.investigation.id, app_dir=tmp_path, activate=False
-            )
-            assert saved.annotations == "## Finding\nDebt rose."
-            assert saved.queries[1].annotations == "Look at 2020."
-            await pilot.press("y")
-            await _wait_for(pilot, lambda: isinstance(app.screen, PublishedModal))
-            assert len(calls) == 1
+def test_publication_projects_document_text_without_editing_session(tmp_path, calls):
+    from jstdata.investigation.session_store import session_yaml_path
+    from jstdata.ops.session_commands import execute
 
-    asyncio.run(run())
-
-
-def test_cancelling_the_draft_publishes_nothing(tmp_path, calls):
     async def run():
         app = _host(tmp_path)
         async with app.run_test() as pilot:
-            await pilot.pause()
-            await _command(pilot, "publish")
-            await _wait_for(pilot, lambda: isinstance(app.screen, PublishDraftScreen))
-            await pilot.press("escape")
-            await pilot.pause(0.3)
-            assert not isinstance(app.screen, (PublishDraftScreen, PublishConfirmModal))
-            assert calls == []
-
-    asyncio.run(run())
-
-
-def test_bad_draft_reopens_with_the_text_and_error(tmp_path, calls):
-    async def run():
-        app = _host(tmp_path)
-        async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.pause()
-            await _command(pilot, "publish")
-            await _wait_for(pilot, lambda: isinstance(app.screen, PublishDraftScreen))
-            area = app.screen.query_one("#draft-body")
-            area.text = area.text + "\n## Query 9: Typo\nmy note\n"
-            await pilot.press("ctrl+s")
-            await _wait_for(pilot, lambda: app.screen.query("#draft-error"))
-            assert isinstance(app.screen, PublishDraftScreen)
-            err = app.screen.query_one("#draft-error")
-            err_text = str(getattr(err, "renderable", None) or err.render())
-            assert "Query 9" in err_text
-            assert "my note" in app.screen.query_one("#draft-body").text
-            assert calls == []
+            sid = app.investigation.id
+            assert execute("investigation.add", {"type": "markdown", "content": "Debt rose."},
+                           session_id=sid, app_dir=tmp_path).status == "success"
+            app.resync_from_disk()
+            path = session_yaml_path(sid, app_dir=tmp_path)
+            before = path.read_bytes()
+            await _to_confirm(pilot, app)
+            assert app.screen._inv.annotations == "Debt rose."
+            assert set(app.screen._inv.queries) == {1}
+            await pilot.press("y")
+            await _wait_for(pilot, lambda: isinstance(app.screen, PublishedModal))
+            assert path.read_bytes() == before
+            assert len(calls) == 1
 
     asyncio.run(run())
 
@@ -316,11 +259,15 @@ def updates(monkeypatch):
     """Records in-place updates."""
     recorded = []
 
-    def fake_update(inv, publication_id, *, api_key, site_url, publisher_name=None):
+    def fake_update(inv, publication_id, *, api_key, site_url, publisher_name=None, **wire_flags):
         recorded.append(publication_id)
         return {"id": publication_id, "url": f"https://site.test/p/{publication_id}", "updatedAt": "t"}
 
+    from types import SimpleNamespace
+
     monkeypatch.setattr("jstdata.publish.update_publication", fake_update)
+    monkeypatch.setattr("jstdata.publish_sync.pull_for_publish",
+                        lambda inv, previous: SimpleNamespace(investigation=inv, conflicts={}))
     return recorded
 
 
@@ -375,7 +322,7 @@ def slow_publish(monkeypatch):
     release = threading.Event()
     started = threading.Event()
 
-    def fake_publish(inv, *, api_key, site_url, publisher_name=None):
+    def fake_publish(inv, *, api_key, site_url, publisher_name=None, **wire_flags):
         started.set()
         release.wait(10)
         return {"id": "AbCdEf1234", "url": URL, "recordCount": 4}

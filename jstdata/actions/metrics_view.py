@@ -60,7 +60,7 @@ class MetricsScreen(BaseScreen):
         Binding("j", "cursor_down", "Cursor Down", show=False),
         Binding("k", "cursor_up", "Cursor Up", show=False),
         Binding("m", "toggle_mode", "Toggle union/intersect", key_display="m"),
-        Binding("space", "collect", "Collect into workspace", show=False),
+        Binding("space", "collect", "Collect", show=False),
     ]
 
     DEFAULT_CSS = """
@@ -236,7 +236,7 @@ class MetricsScreen(BaseScreen):
         labels = self._labels()
         if not ids:
             self.query_one("#scope-line", Static).update(
-                "No entities in Input Context (or global workspace)"
+                "No entities in this view"
             )
             return
         bits = []
@@ -321,6 +321,8 @@ class MetricsScreen(BaseScreen):
         filt = self.query_one("#assoc-filter", Input)
         if self.focused is filt:
             self.query_one("#metrics-list", ListView).focus()
+            return
+        self.action_shell_escape()
 
     def action_cursor_down(self) -> None:
         if isinstance(self.focused, Input):
@@ -359,7 +361,7 @@ class MetricsScreen(BaseScreen):
             labels={metric.id: metric.name or metric.id},
         )
         if not added:
-            self.notify(f"{metric.id} already in workspace", severity="warning")
+            self.notify(f"{metric.id} already collected", severity="warning")
             return
         self.notify(f"Collected metric {metric.name or metric.id}")
 
@@ -522,7 +524,7 @@ METRICS_VIEW = register(
             ActionBinding(
                 "space",
                 "collect",
-                "Collect highlighted metric into the workspace",
+                "Collect the highlighted metric",
             ),
         ),
         example=':add metrics --args \'{"mode":"intersect"}\'',

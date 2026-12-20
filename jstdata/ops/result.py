@@ -25,6 +25,10 @@ class OperationResult:
     artifact_id: Optional[str] = None
     cache_hit: bool = False
     actor: Optional[str] = None
+    audit_warning: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        payload = asdict(self)
+        if self.audit_warning is None:
+            del payload["audit_warning"]
+        return payload

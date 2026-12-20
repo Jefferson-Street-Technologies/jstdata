@@ -271,3 +271,27 @@ def test_actor_on_events_and_cli_filter(tmp_path: Path, monkeypatch):
 
     # Avoid leaking ContextVar actor into later tests.
     set_default_actor(None)
+
+
+def test_concurrent_store_init_keeps_schema_row(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def open_store(_):
+        return ActionLogStore(app_dir=tmp_path)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        stores = list(pool.map(open_store, range(16)))
+    assert len(stores) == 16
+    store = ActionLogStore(app_dir=tmp_path)
+    store.record_event(
+        event_id="evt_concurrent",
+        operation="metadata.entity",
+        status="success",
+        inputs={"entity_id": "united-states"},
+        started_at="2024-01-01T00:00:00+00:00",
+        completed_at="2024-01-01T00:00:01+00:00",
+        duration_ms=1,
+        project_id="demo",
+        investigation_id="demo",
+    )
+    assert store.get_event("evt_concurrent")["operation"] == "metadata.entity"

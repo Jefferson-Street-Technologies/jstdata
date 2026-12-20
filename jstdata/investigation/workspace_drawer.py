@@ -150,8 +150,8 @@ class WorkspaceDrawer(ModalScreen[None]):
 
     def _refresh_title(self) -> None:
         wid = getattr(self.workspace, "id", "?")
-        wlabel = getattr(self.workspace, "label", None) or f"workspace {wid}"
-        self.query_one("#ws-drawer-title", Label).update(f"WORKSPACE · {wlabel}")
+        wlabel = getattr(self.workspace, "label", None) or f"set {wid}"
+        self.query_one("#ws-drawer-title", Label).update(wlabel)
 
     def rebuild(self) -> None:
         list_view = self.query_one("#ws-drawer-list", ListView)
@@ -167,7 +167,7 @@ class WorkspaceDrawer(ModalScreen[None]):
             entries.append(("series", sid))
         if not entries:
             list_view.append(
-                ListItem(Label("Workspace is empty", classes="sess-row-label"), disabled=True)
+                ListItem(Label("Nothing collected", classes="sess-row-label"), disabled=True)
             )
             return
         for rtype, rid in entries:

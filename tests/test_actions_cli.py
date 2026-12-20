@@ -233,7 +233,7 @@ def test_api_entity_relations_passes_filters(runner, tmp_path, monkeypatch):
     assert kwargs.get("taxonomy") == "sec-central-index-key"
 
 
-def test_actions_workspace_show(tmp_path: Path, runner, monkeypatch):
+def test_actions_session_show_retains_archived_workspace(tmp_path: Path, runner, monkeypatch):
     inv = create_investigation("demo", title="Demo", app_dir=tmp_path)
     inv.workspace.add_entity("united-states")
     from jstdata.investigation import persist_investigation
@@ -259,10 +259,15 @@ def test_actions_workspace_show(tmp_path: Path, runner, monkeypatch):
             "demo",
         ],
     )
+    assert result.exit_code == 1
+    assert "use jst actions session show" in result.output
+
+    result = runner.invoke(cli, ["actions", "--session", "demo", "session", "show"])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert payload["status"] == "success"
-    assert "united-states" in payload["data"]["entity"]
+    assert "workspace" not in payload["data"]
+    assert payload["data"]["legacy"]["workspace"]["entity"] == ["united-states"]
 
 
 def test_actions_log_lists_events(runner, tmp_path, monkeypatch):

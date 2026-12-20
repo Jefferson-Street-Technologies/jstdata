@@ -147,16 +147,15 @@ class HomeScreen(BaseScreen):
         Binding("1", "jump_1", "Recent", show=False),
         Binding("2", "jump_2", "Search", show=False),
         Binding("3", "jump_3", "Actions", show=False),
-        Binding("4", "jump_4", "Workspace", show=False),
-        Binding("5", "jump_5", "Queries", show=False),
+        Binding("4", "jump_4", "Queries", show=False),
         Binding("slash", "focus_filter", "Search", show=False),
         Binding("f", "cycle_filter", "Filter", show=False),
         Binding("space", "collect", "Collect", show=False),
         Binding("o", "open_filing", "Open filing on sec.gov", show=False),
         Binding("backspace", "remove", "Remove", show=False),
         Binding("delete", "remove", "Remove", show=False),
-        Binding("c", "create_query", "Query from workspace", show=False),
-        Binding("n", "create_query", "Query from workspace", show=False),
+        Binding("c", "create_query", "New query", show=False),
+        Binding("n", "create_query", "New query", show=False),
         Binding("a", "annotate", "Annotate", show=False),
         Binding("pagedown", "page_down", "Page down", show=False),
         Binding("pageup", "page_up", "Page up", show=False),
@@ -475,7 +474,7 @@ class HomeScreen(BaseScreen):
         elif dest == "queries":
             keys.extend(
                 [
-                    "[bold #e0e0e0]n[/] [#888]from workspace[/]",
+                    "[bold #e0e0e0]n[/] [#888]new query[/]",
                     "[bold #e0e0e0]a[/] [#888]annotate[/]",
                     "[bold #e0e0e0]backspace[/] [#888]delete[/]",
                 ]
@@ -812,12 +811,12 @@ class HomeScreen(BaseScreen):
                 ws = self.workspace
                 kicker.update("NEW QUERY")
                 body.update(
-                    "Create by copying the current workspace bag.\n\n"
+                    "Create a query from the metrics and entities you have collected.\n\n"
                     + (
-                        "Workspace is empty — Search and collect first."
+                        "Nothing collected yet — Search and collect first."
                         if ws.is_empty()
-                        else f"Bag {workspace_counts_line(self._investigation())} "
-                        "will be copied. Later bag edits do not change this query."
+                        else f"{workspace_counts_line(self._investigation())} "
+                        "will be saved. Later edits do not change this query."
                     )
                 )
             return
@@ -971,9 +970,6 @@ class HomeScreen(BaseScreen):
     def action_jump_4(self) -> None:
         self._jump(3)
 
-    def action_jump_5(self) -> None:
-        self._jump(4)
-
     def action_confirm(self) -> None:
         if isinstance(self.focused, Input):
             self._list().focus()
@@ -1047,7 +1043,7 @@ class HomeScreen(BaseScreen):
                 labels={ev.entity_id: ev.entity_label},
             )
             if not added:
-                self.notify(f"{ev.entity_label} already in workspace", severity="warning")
+                self.notify(f"{ev.entity_label} already collected", severity="warning")
                 return
             self.notify(f"Collected {ev.entity_label} ({ev.entity_id})")
             self._refresh_header()
@@ -1075,7 +1071,7 @@ class HomeScreen(BaseScreen):
             kwargs["series"] = resource.id
         added = stage_ids(self.workspace, self.app, **kwargs)
         if not added:
-            self.notify(f"{resource.id} already in workspace", severity="warning")
+            self.notify(f"{resource.id} already collected", severity="warning")
             return
         self.notify(f"Collected {resource.id}")
         self._refresh_header()

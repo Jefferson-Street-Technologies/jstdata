@@ -145,6 +145,14 @@ def test_query_rejects_invalid_sort_by(client):
         client.query(metric="gdp", sort_by="mean")
 
 
+def test_query_sort_by_release_timestamp(client, mock_url):
+    with requests_mock.Mocker() as m:
+        m.get(f"{mock_url}/query", json={"records": []})
+        client.query(entity="united-states", tail=1, sort_by="release_timestamp")
+        qs = m.request_history[-1].qs
+        assert qs["sort_by"] == ["release_timestamp"]
+
+
 def test_query_as_of(client, mock_url):
     mock_data = {"records": []}
     as_of = datetime(2020, 3, 1, tzinfo=timezone.utc)
@@ -386,6 +394,17 @@ def test_search_entities_multiple_relations(client, mock_url):
         assert sorted(qs["relation"]) == sorted(
             ["classified_as:sic:3674", "has_security:ticker:nvda"]
         )
+
+
+def test_search_entities_listing_sort_by_last_updated(client, mock_url):
+    with requests_mock.Mocker() as m:
+        m.get(
+            f"{mock_url}/search/entities",
+            json={"records": [{"id": "united-states", "label": "United States", "last_updated": "2026-12-19T16:00:00Z"}]},
+        )
+        entities = client.search_entities(limit=3, sort_by="last_updated")
+        assert entities[0].last_updated is not None
+        assert m.request_history[-1].qs["sort_by"] == ["last_updated"]
 
 
 def test_search_metrics_omits_blank_query(client, mock_url):

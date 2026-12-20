@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -65,6 +66,7 @@ class ActionLogStore:
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=30000")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
         try:
@@ -77,6 +79,21 @@ class ActionLogStore:
             conn.close()
 
     def _ensure_schema(self) -> None:
+        last_error: sqlite3.OperationalError | None = None
+        for attempt in range(8):
+            try:
+                self._ensure_schema_once()
+                return
+            except sqlite3.OperationalError as exc:
+                message = str(exc).lower()
+                if "locked" not in message and "busy" not in message:
+                    raise
+                last_error = exc
+                time.sleep(0.02 * (attempt + 1))
+        if last_error is not None:
+            raise last_error
+
+    def _ensure_schema_once(self) -> None:
         with self._connect() as conn:
             conn.executescript(
                 """
@@ -123,14 +140,10 @@ class ActionLogStore:
                     ON events(actor, completed_at DESC);
                 """
             )
-            row = conn.execute(
-                "SELECT value FROM meta WHERE key = 'schema_version'"
-            ).fetchone()
-            if row is None:
-                conn.execute(
-                    "INSERT INTO meta(key, value) VALUES ('schema_version', ?)",
-                    (str(SCHEMA_VERSION),),
-                )
+            conn.execute(
+                "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
 
     def new_event_id(self) -> str:
         return f"evt_{uuid.uuid4().hex[:12]}"

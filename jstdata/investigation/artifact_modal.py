@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
 
 from rich.markup import escape
 from textual.app import ComposeResult
@@ -12,7 +11,6 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Static
 
-from ..ops.discovery import inspect_event
 from ..ops.event_present import format_event
 
 
@@ -31,49 +29,48 @@ class ArtifactModal(ModalScreen[None]):
     #artifact-panel {
         width: 90%;
         height: 80%;
-        border: solid #4ade80;
-        background: #0e0e0e;
+        border: solid $border;
+        background: $surface;
         padding: 1;
     }
     #artifact-title {
         text-style: bold;
-        color: #f5f5f5;
+        color: $foreground;
         padding-bottom: 0;
         height: auto;
     }
     #artifact-meta {
-        color: #737373;
+        color: $foreground-muted;
         height: auto;
         margin-bottom: 1;
     }
     #artifact-summary {
-        color: #e5e5e5;
+        color: $foreground;
         height: auto;
         margin-bottom: 1;
     }
     #artifact-preview {
-        color: #e5e5e5;
+        color: $foreground;
         height: auto;
         margin-bottom: 1;
-        background: #101a14;
+        background: $background;
         padding: 0 1;
     }
     #artifact-details-kicker {
-        color: #86efac;
+        color: $accent;
         text-style: bold;
         height: 1;
         margin-top: 1;
     }
     #artifact-body {
-        color: #a3a3a3;
+        color: $foreground-muted;
         height: auto;
     }
     """
 
-    def __init__(self, event_id: str, *, app_dir=None) -> None:
+    def __init__(self, event: dict) -> None:
         super().__init__()
-        self.event_id = event_id
-        self.app_dir = app_dir
+        self.event = event
 
     def compose(self) -> ComposeResult:
         with Vertical(id="artifact-panel"):
@@ -87,44 +84,20 @@ class ArtifactModal(ModalScreen[None]):
                     id="artifact-details-kicker",
                     markup=False,
                 )
-                yield Static("(loading)", id="artifact-body")
+                yield Static("", id="artifact-body", markup=False)
             yield Footer()
 
     def on_mount(self) -> None:
-        result = inspect_event(self.event_id, app_dir=self.app_dir)
-        if result.status == "error":
-            self.query_one("#artifact-title", Static).update(
-                f"[bold #fbbf24]Inspect failed[/]  [dim]{escape(self.event_id)}[/]"
-            )
-            self.query_one("#artifact-body", Static).update(
-                str(result.error or "Unknown error")
-            )
-            return
-
-        payload: Any = result.data if result.data is not None else {}
-        # inspect_event returns the event dict (with artifact nested).
-        event = payload if isinstance(payload, dict) else {"event_id": self.event_id}
-        artifact_data = None
-        art = event.get("artifact") if isinstance(event, dict) else None
-        if isinstance(art, dict):
-            artifact_data = art.get("data")
-
-        presented = format_event(event, artifact_data=artifact_data)
+        art = self.event.get("artifact")
+        artifact_data = art.get("data") if isinstance(art, dict) else None
+        presented = format_event(self.event, artifact_data=artifact_data)
         self.query_one("#artifact-title", Static).update(
-            f"[bold #f5f5f5]{escape(presented.title)}[/]"
+            escape(presented.title)
         )
         actor = presented.actor_label
-        if actor.startswith("Agent"):
-            actor_style = "#c4b5fd"
-        elif actor == "You":
-            actor_style = "#86efac"
-        elif actor == "CLI":
-            actor_style = "#fcd34d"
-        else:
-            actor_style = "#fda4af"
         self.query_one("#artifact-meta", Static).update(
             f"[dim]{escape(presented.when)}[/] · "
-            f"[bold {actor_style}]{escape(actor)}[/] · "
+            f"[bold]{escape(actor)}[/] · "
             f"[dim]{escape(presented.operation)} · {escape(presented.event_id)}[/]"
         )
 
@@ -139,7 +112,7 @@ class ArtifactModal(ModalScreen[None]):
         self.query_one("#artifact-summary", Static).update(summary)
 
         if presented.preview_rows:
-            rows = ["[bold #86efac]Sample observations[/]"]
+            rows = ["[bold]Sample observations[/]"]
             for row in presented.preview_rows:
                 rows.append(
                     f"  {escape(row.label[:28]):<28}  "

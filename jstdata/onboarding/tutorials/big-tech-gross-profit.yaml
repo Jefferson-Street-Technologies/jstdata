@@ -1,7 +1,7 @@
 id: big-tech-gross-profit
 title: Big Tech Gross Profit
 level: guided
-summary: Compare Apple, Microsoft, and Amazon. Learn Home, Search, the workspace, metric views, and queries.
+summary: Compare Apple, Microsoft, and Amazon. Learn Home, Search, metric views, and queries.
 start_action: 0
 investigation:
   title: "Tutorial · Big Tech Gross Profit"
@@ -14,13 +14,13 @@ investigation:
     description: Tutorial home. g always returns here.
 phases:
   - text: |
-      Goal: compare Apple, Microsoft, and Amazon. This is Home, where every investigation starts. The left column lists five destinations; Search (2) finds companies, metrics, and data series.
+      Goal: compare Apple, Microsoft, and Amazon. This is Home, where every investigation starts. The left column lists the destinations; Search (2) finds companies, metrics, and data series.
     do: 'Press 2'
     until:
       home_dest: search
 
   - text: |
-      Type to search. Results are grouped by type, and Space collects the highlighted row into your workspace (your working set).
+      Type to search. Results are grouped by type, and Space collects the highlighted row.
     do: 'Type apple  →  Enter (jump to the results)  →  check "Apple Inc." is highlighted  →  Space to collect it'
     until:
       workspace_has_entity: cik:320193
@@ -45,14 +45,14 @@ phases:
       screen_flag: loaded
 
   - text: |
-      Views open as branches of your investigation. g always brings you back Home; destination 4 is your workspace.
+      Views open as branches of your investigation. g always brings you back Home. Queries (4) turns what you collected into data.
     do: 'Press g  →  4'
     until:
-      home_dest: workspace
+      home_dest: queries
 
   - text: |
-      Your workspace holds 3 companies and 1 metric. A query turns it into data: every metric × every company.
-    do: 'Esc  →  5 (Queries)  →  Enter on "Create from workspace"'
+      You have 3 companies and 1 metric. A query turns that into data: every metric × every company.
+    do: 'Enter on "New query"'
     until:
       query_count: 1
 
@@ -64,7 +64,7 @@ phases:
       screen_flag: loaded
 
   - text: |
-      Done! That's the whole loop: Search → collect → Workspace → Query. Re-run it from your shell any time: jst query run 1
+      Done! That's the whole loop: Search → collect → Query. Re-run it from your shell any time: jst query run 1
     do: 'Press :  →  type tutorial  →  Enter for the next tutorial, or g for Home'
     until:
       done: true

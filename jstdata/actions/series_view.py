@@ -1,4 +1,4 @@
-"""Series View — metadata for one series; primary CTA is plot."""
+"""Series metadata with a drill into a named Research query."""
 
 from __future__ import annotations
 
@@ -19,12 +19,12 @@ from .screen import BaseScreen
 
 
 class SeriesScreen(BaseScreen):
-    """Show everything we know about a series; plot is the main action."""
+    """Inspect one series and create a named query in Research."""
 
     BINDINGS = [
         Binding("r", "load", "Load", key_display="r"),
-        Binding("enter", "plot", "Plot", priority=True),
-        Binding("p", "plot", "Plot", show=False),
+        Binding("enter", "plot", "New query in Research", priority=True),
+        Binding("p", "plot", "New query in Research", show=False),
         Binding("e", "open_entity", "Open entity", show=False),
         Binding("m", "open_metric", "Open metric", show=False),
         Binding("space", "collect", "Collect series", show=False),
@@ -33,19 +33,19 @@ class SeriesScreen(BaseScreen):
     DEFAULT_CSS = """
     #series-body { height: 1fr; padding: 1 2; }
     #series-title {
-        color: #f5f5f5;
+        color: $foreground;
         text-style: bold;
         height: 1;
         margin-top: 1;
     }
-    #series-id { color: #666; height: 1; margin-bottom: 1; }
+    #series-id { color: $foreground-muted; height: 1; margin-bottom: 1; }
     #series-fields {
         height: auto;
-        color: #c0c0c0;
+        color: $foreground;
         margin-bottom: 1;
     }
     #series-actions { height: 1; margin: 1 0; }
-    #series-status { color: #888; height: 1; }
+    #series-status { color: $foreground-muted; height: 1; }
     #series-links { height: 1; margin-top: 1; }
     """
 
@@ -73,7 +73,7 @@ class SeriesScreen(BaseScreen):
             yield Static("", id="series-fields", markup=True)
             with Horizontal(id="series-actions"):
                 yield ActionButton(
-                    "Plot series",
+                    "New query in Research",
                     action_id="plot",
                     shortcut="↵",
                     variant="primary",
@@ -122,11 +122,7 @@ class SeriesScreen(BaseScreen):
             "kind": "series",
             "series_id": sid,
             "loaded": self._loaded,
-            "label": (
-                self._series.label
-                if self._series is not None
-                else None
-            ),
+            "label": (self._series.label if self._series is not None else None),
             "api": {"client.get_series": {"id": sid}},
         }
 
@@ -136,10 +132,10 @@ class SeriesScreen(BaseScreen):
 
     def footer_action_keys(self) -> list[str]:
         return [
-            "[bold #e0e0e0]↵[/] [#888]plot[/]",
-            "[bold #e0e0e0]m[/] [#888]metric[/]",
-            "[bold #e0e0e0]e[/] [#888]entity[/]",
-            "[bold #e0e0e0]space[/] [#888]collect[/]",
+            "[bold]↵[/] [dim]new Research query[/]",
+            "[bold]m[/] [dim]metric[/]",
+            "[bold]e[/] [dim]entity[/]",
+            "[bold]space[/] [dim]collect[/]",
         ]
 
     def action_load(self) -> None:
@@ -158,6 +154,7 @@ class SeriesScreen(BaseScreen):
         status = self.query_one("#series-status", Static)
         status.update("Loading series…")
         try:
+
             def _fetch():
                 if refresh and hasattr(self.client, "uncached"):
                     with self.client.uncached():
@@ -173,53 +170,35 @@ class SeriesScreen(BaseScreen):
         self._loaded = True
         if hasattr(self.app, "remember_label"):
             self.app.remember_label(series.id, series.label or series.id)
-        self.query_one("#series-title", Label).update(
-            series.label or series.id
-        )
+        self.query_one("#series-title", Label).update(series.label or series.id)
         self.query_one("#series-id", Label).update(series.id)
-        entity_labels = ", ".join(
-            e.label or e.id for e in (series.entities or [])
-        ) or "—"
+        entity_labels = (
+            ", ".join(e.label or e.id for e in (series.entities or [])) or "—"
+        )
         lines = [
-            f"[#888]Frequency[/]     {series.frequency or '—'}",
-            f"[#888]Units[/]          {series.units or '—'}",
-            f"[#888]Source[/]         {series.source or '—'}",
-            f"[#888]Seasonal adj.[/]  {series.seasonal_adjustment or '—'}",
-            f"[#888]Last updated[/]   {series.last_updated}",
-            f"[#888]Metric[/]         {series.metric_id or '—'}",
-            f"[#888]Entities[/]       {entity_labels}",
+            f"[dim]Frequency[/]     {series.frequency or '—'}",
+            f"[dim]Units[/]          {series.units or '—'}",
+            f"[dim]Source[/]         {series.source or '—'}",
+            f"[dim]Seasonal adj.[/]  {series.seasonal_adjustment or '—'}",
+            f"[dim]Last updated[/]   {series.last_updated}",
+            f"[dim]Metric[/]         {series.metric_id or '—'}",
+            f"[dim]Entities[/]       {entity_labels}",
         ]
         self.query_one("#series-fields", Static).update("\n".join(lines))
-        status.update("Ready — press Enter to plot")
+        status.update("Ready — press Enter to create a query in Research")
         self.refresh_footer()
 
     def action_plot(self) -> None:
         if not self._series_id:
             self.notify("Load a series first", severity="warning")
             return
-        open_chart = getattr(self.app, "open_direct_query_chart", None)
-        # Prefer series-only draft when host supports ensure_draft.
-        ensure = getattr(self.app, "ensure_draft_query", None)
-        open_q = getattr(self.app, "open_query_view", None)
-        if callable(ensure) and callable(open_q):
-            try:
-                q = ensure(
-                    reset=True,
-                    series=[self._series_id],
-                    name=self._series.label if self._series else None,
-                    tail=20,
-                )
-                open_q(q.id)
-                return
-            except Exception as exc:
-                self.notify(str(exc), severity="error")
-                return
-        if callable(open_chart) and self._series and self._series.metric_id:
-            ents = [e.id for e in (self._series.entities or [])]
-            if ents:
-                open_chart([self._series.metric_id], ents)
-                return
-        self.notify("Could not open chart for this series", severity="warning")
+        open_series = getattr(self.app, "open_research_series", None)
+        if callable(open_series):
+            open_series(self._series_id, self._series.label if self._series else None)
+            return
+        self.notify(
+            "Could not create a Research query for this series", severity="warning"
+        )
 
     def action_open_metric(self) -> None:
         if not self._series or not self._series.metric_id:
@@ -245,19 +224,11 @@ class SeriesScreen(BaseScreen):
     def action_collect(self) -> None:
         if not self._series_id:
             return
-        from .base import stage_ids
-
-        labels = {self._series_id: (self._series.label if self._series else self._series_id)}
-        added = stage_ids(
-            self.workspace,
-            self.app,
-            series=self._series_id,
-            labels=labels,
-        )
-        if not added:
-            self.notify("Already in workspace", severity="warning")
-        else:
-            self.notify(f"Collected {added[0]}")
+        collect = getattr(self.app, "_collect_resource", None)
+        if callable(collect):
+            collect("series", self._series_id)
+            return
+        self.notify("Could not collect this series onto a query", severity="warning")
 
     @on(ActionButton.Pressed)
     def _button(self, event: ActionButton.Pressed) -> None:
@@ -291,16 +262,16 @@ SERIES_VIEW = register(
         name="Series",
         description=(
             "Inspect a concrete series (frequency, units, source, metric, "
-            "entities). Primary action plots it as a draft query."
+            "entities). Create a named query for that series in Research."
         ),
         create_screen=create_series_screen,
         arguments=(),
         bindings=(
             ActionBinding("r", "load", "Load series metadata"),
-            ActionBinding("enter / p", "plot", "Plot this series"),
+            ActionBinding("enter / p", "plot", "New query in Research"),
             ActionBinding("m", "open_metric", "Open the parent metric"),
             ActionBinding("e", "open_entity", "Open the parent entity"),
-            ActionBinding("space", "collect", "Collect into workspace"),
+            ActionBinding("space", "collect", "Collect onto a query"),
         ),
         example=':add series --args \'{"series_id":"…"}\'',
     )

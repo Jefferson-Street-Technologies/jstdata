@@ -100,9 +100,9 @@ Built-in actions:
 
 | Action | Role |
 |--------|------|
-| `console` | Search catalog; stage into the workspace |
-| `discover` | Find metrics for workspace entities; preview coverage |
-| `rank` | Leaderboard entities for a workspace metric |
+| `console` | Search the catalog and collect results |
+| `discover` | Find metrics for collected entities; preview coverage |
+| `rank` | Leaderboard entities for one metric |
 
 ```bash
 jst action ls
@@ -110,11 +110,11 @@ jst action show console
 jst action show rank --json
 ```
 
-Inside the TUI: `g` returns Home (Recent / Search / Actions / Workspace /
-Queries). `esc` goes back one level. `:` opens the command palette (fuzzy
-destinations and saved queries, plus `:workspace`, `:search metric gdp`,
+Inside the TUI: `g` returns Home (Recent / Search / Actions / Queries).
+`esc` goes back one level. `:` opens the command palette (fuzzy
+destinations and saved queries, plus `:search metric gdp`,
 `:query`, `:rename`, `:publish`, `:add`, `:rm`, `:tutorial`) · `n`/`p` (↑/↓) siblings ·
-`N`/`P` (→/←) depth · space collects into the workspace · `t` tutorials ·
+`N`/`P` (→/←) depth · space collects a result · `t` tutorials ·
 `?` help · `q` quit.
 
 Active context lives in `~/.jstdata/.active.yaml`.

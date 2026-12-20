@@ -318,11 +318,15 @@ def get_entity_metadata(
 
     def _run():
         entity = client.get_entity(entity_id)
-        if hasattr(entity, "model_dump"):
-            return entity.model_dump()
-        if hasattr(entity, "dict"):
-            return entity.dict()
-        return {"id": getattr(entity, "id", entity_id)}
+        return _jsonable(
+            entity.model_dump()
+            if hasattr(entity, "model_dump")
+            else entity.dict()
+            if hasattr(entity, "dict")
+            else asdict(entity)
+            if is_dataclass(entity)
+            else {"id": getattr(entity, "id", entity_id)}
+        )
 
     return run_operation(
         "metadata.entity",
@@ -352,11 +356,15 @@ def get_metric_metadata(
 
     def _run():
         metric = client.get_metric(metric_id)
-        if hasattr(metric, "model_dump"):
-            return metric.model_dump()
-        if hasattr(metric, "dict"):
-            return metric.dict()
-        return {"id": getattr(metric, "id", metric_id)}
+        return _jsonable(
+            metric.model_dump()
+            if hasattr(metric, "model_dump")
+            else metric.dict()
+            if hasattr(metric, "dict")
+            else asdict(metric)
+            if is_dataclass(metric)
+            else {"id": getattr(metric, "id", metric_id)}
+        )
 
     return run_operation(
         "metadata.metric",

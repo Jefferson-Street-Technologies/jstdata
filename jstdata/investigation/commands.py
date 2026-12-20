@@ -32,18 +32,13 @@ class CommandSpec:
 
 COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
-        "workspace",
-        "Open the workspace drawer (staged resources)",
-        usage="workspace",
-    ),
-    CommandSpec(
         "search",
-        "Search the catalog and add to the workspace",
+        "Search the catalog",
         usage="search <metric|entity|series|taxonomy|all> <query>",
     ),
     CommandSpec(
         "query",
-        "Save the workspace as a query, or open a saved query",
+        "Open a saved query",
         usage="query [id]",
     ),
     CommandSpec(
@@ -95,6 +90,16 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "activity",
         "Open the Research activity trail for this project/investigation",
         usage="activity",
+    ),
+    CommandSpec(
+        "assistant",
+        "Open the footer Research assistant (same as :)",
+        usage="assistant",
+    ),
+    CommandSpec(
+        "undo",
+        "Restore the Session from the previous save (one-level)",
+        usage="undo",
     ),
 )
 
@@ -310,9 +315,6 @@ def complete_command_line(raw: str) -> list[str]:
     if cmd not in _COMMAND_BY_NAME:
         return []
 
-    if cmd == "workspace":
-        return []
-
     if cmd == "query":
         return []
 
@@ -392,7 +394,7 @@ def parse_command_line(raw: str) -> ParsedCommand:
         text = text[1:].strip()
     if not text:
         raise CommandError(
-            "Empty command. Try: workspace, search, query, tab, rename, "
+            "Empty command. Try: search, query, tab, rename, "
             "annotate, add, rm"
         )
     try:
@@ -420,10 +422,6 @@ def parse_command_line(raw: str) -> ParsedCommand:
     if name == "tutorial":
         if len(tokens) > 1:
             raise CommandError("Usage: tutorial")
-        return ParsedCommand(name=name)
-    if name == "workspace":
-        if rest:
-            raise CommandError("Usage: workspace")
         return ParsedCommand(name=name)
     if name == "publish":
         if rest:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional, Sequence
 
+from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -21,6 +22,7 @@ _KIND_BASE: tuple[tuple[str, str], ...] = (
     ("all", "everything"),
     ("entity", "entity"),
     ("metric", "metric"),
+    ("release", "release"),
 )
 
 # Shown only when the open query has entities / metrics to scope against.
@@ -37,9 +39,8 @@ class _Hit(ListItem):
         self.kind = kind
         self.resource_id = resource_id
         self.label = label
-        super().__init__(
-            Label(f"{kind:<7}  {label}  [dim]{resource_id}[/]", markup=True)
-        )
+        text = Text(f"{kind:<7}  {label}  ").append(resource_id, style="dim")
+        super().__init__(Label(text, markup=False))
 
 
 class _HistoryHit(ListItem):
@@ -49,12 +50,8 @@ class _HistoryHit(ListItem):
         self.query = query
         self.resource = resource
         scope = _KIND_LABELS.get(resource, resource)
-        super().__init__(
-            Label(
-                f"[dim]recent[/]  {query}  [dim]{scope}[/]",
-                markup=True,
-            )
-        )
+        text = Text("recent", style="dim").append(f"  {query}  ").append(scope, style="dim")
+        super().__init__(Label(text, markup=False))
 
 
 class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
@@ -75,6 +72,7 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
         Binding("3", "kind_3", "Kind 3", show=False),
         Binding("4", "kind_4", "Kind 4", show=False),
         Binding("5", "kind_5", "Kind 5", show=False),
+        Binding("6", "kind_6", "Kind 6", show=False),
     ]
 
     CSS = """
@@ -82,11 +80,11 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
     #usearch-panel {
         width: 80%;
         height: 70%;
-        border: solid #4ade80;
-        background: #0c0c0c;
+        border: round $border;
+        background: $panel;
         padding: 1;
     }
-    #usearch-title { text-style: bold; color: #e0e0e0; height: 1; }
+    #usearch-title { text-style: bold; color: $foreground; height: 1; }
     #usearch-kinds {
         height: auto;
         min-height: 1;
@@ -96,21 +94,21 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
     .usearch-kind {
         width: auto;
         margin-right: 2;
-        color: #666;
+        color: $secondary;
         padding: 0 1;
     }
     .usearch-kind.-active {
-        color: #0a0a0a;
-        background: #4ade80;
+        color: $primary;
+        background: $surface-active;
         text-style: bold;
     }
-    #usearch-hint { color: #666; height: 1; margin-bottom: 1; }
+    #usearch-hint { color: $secondary; height: auto; max-height: 2; }
     #usearch-input { margin-bottom: 1; }
-    #usearch-status { color: #888; height: 1; margin-bottom: 1; }
+    #usearch-status { color: $secondary; height: 1; }
     #usearch-list { height: 1fr; }
     #usearch-list > ListItem.--highlight {
-        background: #1a3a2a;
-        border-left: solid #4ade80;
+        background: $surface-active;
+        border-left: solid $primary;
     }
     """
 
@@ -154,7 +152,10 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="usearch-panel"):
-            yield Static("SEARCH", id="usearch-title")
+            yield Static(
+                "Search catalog" if self.context == "data" else "Search",
+                id="usearch-title",
+            )
             with Horizontal(id="usearch-kinds"):
                 for i, (kind_id, label) in enumerate(self._kind_tabs, start=1):
                     yield Label(
@@ -165,12 +166,10 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
             scoped_hint = ""
             if self.selected_entities or self.selected_metrics:
                 scoped_hint = " · scoped tabs use the open query"
-            yield Static(
-                "Enter search · ↑/↓ history · click type or 1–"
-                f"{len(self._kind_tabs)}{scoped_hint} · Space collect · "
-                "Ctrl+Enter add to query · Enter inspects",
-                id="usearch-hint",
-            )
+            hint = f"↑/↓ Search history · Tab changes scope{scoped_hint}"
+            if self.context != "data":
+                hint += " · Space collects · Ctrl+Enter adds to query"
+            yield Static(hint, id="usearch-hint")
             yield Input(
                 placeholder="Type a query, then press Enter to search…",
                 id="usearch-input",
@@ -223,6 +222,8 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
         self._search(query)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if self.context == "data" and action in {"collect", "add_to_query"}:
+            return False
         # Let the input own printable keys and Enter (search) while typing.
         # Up/down still recall project search history while the input is focused.
         if self._input_focused():
@@ -232,6 +233,7 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
                 "kind_3",
                 "kind_4",
                 "kind_5",
+                "kind_6",
                 "collect",
                 "inspect",
             }:
@@ -404,12 +406,13 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
                     if rid:
                         hits.append(_Hit("entity", rid, label_text))
             else:
-                if len(query) < 1:
+                # Empty query: only release lists recent filings; others need text.
+                if len(query) < 1 and self.resource != "release":
                     self._set_hits([])
                     status.update("")
                     return
                 kinds = (
-                    ["entity", "metric"]
+                    ["entity", "metric", "release"]
                     if self.resource == "all"
                     else [self.resource]
                 )
@@ -424,6 +427,11 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
                                 investigation=self.investigation_id,
                                 app_dir=self.app_dir,
                             )
+                            rows = (
+                                result.data
+                                if isinstance(result.data, list)
+                                else []
+                            )
                         elif kind == "metric":
                             result = disc.search_metrics(
                                 self.client,
@@ -433,12 +441,35 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
                                 investigation=self.investigation_id,
                                 app_dir=self.app_dir,
                             )
+                            rows = (
+                                result.data
+                                if isinstance(result.data, list)
+                                else []
+                            )
+                        elif kind == "release":
+                            # No dedicated release search API — list recent
+                            # and filter client-side (same as former Data picker).
+                            rows = self.client.list_releases(limit=40)
+                            q = query.lower()
+                            filtered = []
+                            for row in rows:
+                                rid, label_text = self._row_label(row)
+                                if not rid:
+                                    continue
+                                hay = f"{label_text} {rid}".lower()
+                                if q and q not in hay:
+                                    continue
+                                filtered.append(
+                                    {"id": rid, "label": label_text}
+                                )
+                            rows = filtered[:20]
                         else:
                             continue
                     except Exception:  # noqa: BLE001
                         continue
-                    rows = result.data if isinstance(result.data, list) else []
-                    for row in rows[:15]:
+                    if kind != "release":
+                        rows = rows[:15]
+                    for row in rows:
                         rid, label_text = self._row_label(row)
                         if rid:
                             hits.append(_Hit(kind, rid, label_text))
@@ -506,6 +537,8 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
         self.dismiss(None)
 
     def action_collect(self) -> None:
+        if self.context == "data":
+            return
         hit = self._current()
         if not hit:
             return
@@ -519,6 +552,8 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
         )
 
     def action_add_to_query(self) -> None:
+        if self.context == "data":
+            return
         hit = self._current()
         if not hit:
             return
@@ -596,3 +631,6 @@ class UniversalSearchModal(ModalScreen[Optional[dict[str, Any]]]):
 
     def action_kind_5(self) -> None:
         self._kind_by_index(5)
+
+    def action_kind_6(self) -> None:
+        self._kind_by_index(6)

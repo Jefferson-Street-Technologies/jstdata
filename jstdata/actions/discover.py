@@ -62,7 +62,7 @@ class DiscoverScreen(BaseScreen):
             priority=True,
         ),
         Binding("enter", "preview_metric", "Preview metric", priority=True),
-        Binding("space", "add_metric", "Add metric to workspace", priority=True),
+        Binding("space", "add_metric", "Collect metric", priority=True),
         Binding("j", "cursor_down", "Move highlight down", show=False),
         Binding("k", "cursor_up", "Move highlight up", show=False),
     ]
@@ -173,7 +173,7 @@ class DiscoverScreen(BaseScreen):
                     )
                     yield ListView(id="entities-list")
                     yield Static(
-                        "No entities or taxonomy in workspace.\n\n"
+                        "No entities or taxonomy collected.\n\n"
                         "Add entities (:search entity …) or set a taxonomy "
                         "(:search taxonomy …).\n"
                         "Metrics are generated from that scope.",
@@ -219,7 +219,7 @@ class DiscoverScreen(BaseScreen):
     def footer_status(self) -> list[str]:
         parts = super().footer_status()
         if self._using_workspace_metrics():
-            parts.append("workspace metrics")
+            parts.append("collected metrics")
         elif self.workspace.entity:
             parts.append(f"mode {self.mode}")
         elif self.workspace.taxonomy:
@@ -392,7 +392,7 @@ class DiscoverScreen(BaseScreen):
         shown = len(self._metrics)
         extra = "+" if self.has_more else ""
         if using_workspace:
-            qlabel = f"“{query}”" if query else "workspace"
+            qlabel = f"“{query}”" if query else "collected"
             status.update(f"{shown} · {qlabel}")
             self.query_one("#metrics-header").update("METRICS // WORKSPACE")
         elif self.workspace.entity:
@@ -414,6 +414,8 @@ class DiscoverScreen(BaseScreen):
         filt = self.query_one("#metrics-filter", Input)
         if self.focused is filt:
             self.query_one("#metrics-list", ListView).focus()
+            return
+        self.action_shell_escape()
 
     def action_cycle_panes(self) -> None:
         if isinstance(self.focused, Input):
@@ -484,11 +486,11 @@ class DiscoverScreen(BaseScreen):
             self.notify("Highlight a metric first", severity="warning")
             return
         if not self.workspace.add_metric(metric.id):
-            self.notify(f"{metric.id} is already in workspace", severity="warning")
+            self.notify(f"{metric.id} is already collected", severity="warning")
             return
         if hasattr(self.app, "remember_label"):
             self.app.remember_label(metric.id, metric.name or metric.id)
-        self.notify(f"Added {metric.id} to workspace")
+        self.notify(f"Collected {metric.id}")
         child = self.query_one("#metrics-list", ListView).highlighted_child
         if isinstance(child, MetricRow):
             child.staged = True
@@ -611,7 +613,7 @@ DISCOVER = register(
         id="discover",
         name="Discover",
         description=(
-            "Find metrics related to workspace entities or taxonomy, preview "
+            "Find metrics related to collected entities or a taxonomy, preview "
             "recent coverage, and stage promising metrics."
         ),
         create_screen=create_discover_screen,
@@ -627,9 +629,9 @@ DISCOVER = register(
                 name="workspace_metrics",
                 type="boolean",
                 description=(
-                    "When true (default), show only workspace metrics if any "
+                    "When true (default), show only collected metrics if any "
                     "are present; with an empty metric list, searches all "
-                    "metrics for the workspace entities or taxonomy. Set false "
+                    "metrics for the collected entities or taxonomy. Set false "
                     "to always search the full candidate set."
                 ),
                 default=True,
@@ -643,7 +645,7 @@ DISCOVER = register(
                 "Preview the latest observations for the highlighted metric",
             ),
             ActionBinding(
-                "space", "add_metric", "Add highlighted metric to the workspace"
+                "space", "add_metric", "Collect the highlighted metric"
             ),
             ActionBinding(
                 "tab", "cycle_panes", "Switch focus between metrics and preview"

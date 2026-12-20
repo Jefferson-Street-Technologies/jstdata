@@ -4,7 +4,6 @@ import click
 import requests
 from typing import List, Union, Optional
 
-from .add_options import apply_click_add_options
 from .cli_actions import actions_group
 from .client import ApiKeyNotSetError, JSTDataClient, InvalidApiKeyError
 from .utils import common_params, common_search_params, format_and_print
@@ -803,158 +802,35 @@ def agent_install_cmd(target: str, no_mcp: bool, site_url: Optional[str]) -> Non
     cls=_RetiredGroup,
     retirement_message=(
         "`jst action` is retired.\n"
-        "Use `jst actions …` for research operations "
-        "(search, metadata, relationships, workspace, query, log).\n"
-        "TUI view-tree edits happen inside `jst open` for now."
+        "Use `jst actions …` for research operations. "
+        "Run `jst actions execute` for the shared operation catalog."
     ),
 )
 def action_group() -> None:
     """Retired — see ``jst actions``."""
 
 
-@action_group.command("ls")
-@click.option("--json", "as_json", is_flag=True, help="Machine-readable catalog")
-def action_ls(as_json: bool) -> None:
-    """List available action types.
-
-    \b
-    jst action ls
-    jst action ls --json
-    """
-    import json as json_lib
-
-    from .actions import list_actions
-
-    specs = list_actions()
-    if as_json:
-        click.echo(json_lib.dumps([s.to_dict() for s in specs], indent=2))
-        return
-    if not specs:
-        click.echo("No actions registered.")
-        return
-    for spec in specs:
-        click.echo(f"{spec.id:20} {spec.name} — {spec.description}")
-
-
-@action_group.command("show")
-@click.argument("action_id")
-@click.option("--json", "as_json", is_flag=True, help="Machine-readable action metadata")
-def action_show(action_id: str, as_json: bool) -> None:
-    """Describe an action type: seed args, keybindings, example.
-
-    \b
-    jst action show console
-    jst action show rank --json
-    """
-    import json as json_lib
-
-    from .actions import format_action_help, get_action
-
-    try:
-        spec = get_action(action_id)
-    except KeyError as e:
-        click.echo(str(e), err=True)
-        sys.exit(1)
-    if as_json:
-        click.echo(json_lib.dumps(spec.to_dict(), indent=2))
-        return
-    click.echo(format_action_help(spec), nl=False)
-
-
-@action_group.command("add")
-@click.argument("action_type")
-@apply_click_add_options
-def action_add(
-    action_type: str,
-    args_json: str | None,
-    parent_id: int | None,
-    activate: bool,
-) -> None:
-    """Add an action under the active investigation.
-
-    \b
-    jst action add console
-    jst action add console --args '{"taxonomy":"country"}'
-    jst action add discover --parent 0 --activate
-    """
-    from .investigation import (
-        InvestigationError,
-        add_action,
-        parse_action_args_json,
-        require_active_investigation,
-    )
-
-    try:
-        inv, _ctx = require_active_investigation()
-        args = parse_action_args_json(args_json)
-        action = add_action(
-            inv,
-            action_type,
-            parent_id=parent_id,
-            args=args,
-            activate=activate,
-        )
-    except InvestigationError as e:
-        click.echo(f"Error: {e}", err=True)
-        sys.exit(2)
-    click.echo(
-        f"Added action {action.id} type={action.type} "
-        f"parent={action.parent_id}"
-        + (" (activated)" if activate else "")
-    )
-
-
-@action_group.command("rm")
-@click.argument("action_id", type=int)
-@click.option(
-    "--force",
-    is_flag=True,
-    default=False,
-    help="Required to remove an action with children, or the active action",
-)
-def action_rm(action_id: int, force: bool) -> None:
-    """Remove an action (and descendants) from the active investigation.
-
-    \b
-    jst action rm 3
-    jst action rm 1 --force
-    """
-    from .investigation import (
-        InvestigationError,
-        remove_action,
-        require_active_investigation,
-    )
-
-    try:
-        inv, _ctx = require_active_investigation()
-        removed = remove_action(inv, action_id, force=force)
-    except InvestigationError as e:
-        click.echo(f"Error: {e}", err=True)
-        sys.exit(2)
-    click.echo(
-        f"Removed action{'s' if len(removed) != 1 else ''} "
-        + ", ".join(str(i) for i in removed)
-    )
-
-
 def _resume_investigation() -> None:
     """Bare `jst`: resume `.active.yaml`, or create Untitled if none."""
-    from .investigation import (
-        InvestigationError,
-        get_active,
-        resume_or_create_investigation,
-        run_investigation_host,
-    )
+    from .investigation import InvestigationError, ensure_bootstrap, open_investigation, run_investigation_host, set_active
+    from .investigation.active import try_load_active
+    from .ops.session_commands import execute
 
     try:
-        inv = resume_or_create_investigation()
-        ctx = get_active()
-    except InvestigationError as e:
-        click.echo(f"Error: {e}", err=True)
-        sys.exit(2)
-    click.echo(
-        f"Opening {inv.id!r} ({inv.title})  action={ctx.action}"
-    )
+        ensure_bootstrap()
+        active = try_load_active()
+        if active is not None:
+            inv = open_investigation(active.session or active.investigation, session_id=active.session)
+            sid, title = inv.id, inv.title
+        else:
+            result = execute("session.create", {"title": "Untitled"}, actor="cli")
+            if result.status == "error":
+                raise InvestigationError(result.error)
+            sid, title = result.data["session_id"], result.data["title"]
+            set_active(sid, session=sid, project=sid)
+    except (InvestigationError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Opening Session {sid!r} ({title})")
     run_investigation_host(client)
 
 
@@ -979,39 +855,24 @@ def new_cmd(
     notes: str | None,
     project_id: str | None,
 ) -> None:
-    """Create an investigation, activate it, and open the TUI.
-
-    Id and title are optional. Pass ``--project`` to add a tab to an
-    existing project.
-
-    \b
-    jst new
-    jst new --title "European defense constraints"
-    jst new --id housing-slowdown --title Housing
-    jst new --project ftai-aviation --title Peers
-    """
-    from .investigation import (
-        InvestigationError,
-        create_investigation,
-        run_investigation_host,
-    )
+    """Create and open a Session. --project imports a legacy project tab."""
+    from .investigation import InvestigationError, create_investigation, run_investigation_host, set_active
+    from .ops.session_commands import execute
 
     try:
-        inv = create_investigation(
-            investigation_id,
-            title=title,
-            notes=notes,
-            project_id=project_id,
-        )
-    except InvestigationError as e:
-        click.echo(f"Error: {e}", err=True)
-        sys.exit(2)
-    if project_id:
-        click.echo(
-            f"Added investigation {inv.id!r} ({inv.title}) to project {project_id!r}"
-        )
-    else:
-        click.echo(f"Created investigation {inv.id!r} ({inv.title})")
+        if project_id:
+            inv = create_investigation(investigation_id, title=title, notes=notes, project_id=project_id)
+            sid, label = inv.id, inv.title
+        else:
+            out = execute("session.create", {"id": investigation_id, "title": title or (investigation_id or "Untitled"),
+                                             "description": notes}, actor="cli")
+            if out.status == "error":
+                raise InvestigationError(out.error)
+            sid, label = out.data["session_id"], out.data["title"]
+            set_active(sid, session=sid, project=sid)
+    except (InvestigationError, ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Created Session {sid!r} ({label})")
     run_investigation_host(client)
 
 
@@ -1036,7 +897,7 @@ def open_cmd(investigation_id: str) -> None:
     except InvestigationError as e:
         click.echo(f"Error: {e}", err=True)
         sys.exit(2)
-    click.echo(f"Opened investigation {inv.id!r} ({inv.title})")
+    click.echo(f"Opened Session {inv.id!r} ({inv.title})")
     run_investigation_host(client)
 
 
@@ -1057,7 +918,8 @@ def _site_url() -> str:
     "--exclude-workspace",
     is_flag=True,
     default=False,
-    help="Omit workspace from the publication payload (included by default)",
+    hidden=True,
+    help="Omit legacy staged resources from a project publication",
 )
 @click.option(
     "--exclude-actions",
@@ -1106,15 +968,21 @@ def publish_cmd(
         update_project_publication,
     )
     from .publish_sync import text_of
+    from .investigation.session_store import find_session_for_investigation, load_session, session_exists
 
+    selected_session = None
     try:
         if investigation_id is None:
             ctx = try_load_active()
             if ctx is None:
                 click.echo("Error: no active investigation. Name one: jst publish <id>", err=True)
                 sys.exit(2)
-            investigation_id = ctx.investigation
-        inv = get_investigation(investigation_id)
+            investigation_id = ctx.session or ctx.investigation
+        sid = (investigation_id if session_exists(investigation_id) else
+               find_session_for_investigation(investigation_id))
+        if sid:
+            selected_session = load_session(sid)
+        inv = selected_session.to_publication_investigation() if selected_session else get_investigation(investigation_id)
         from .investigation.project_store import (
             find_investigation_project,
             load_project,
@@ -1122,7 +990,7 @@ def publish_cmd(
 
         multi_tab_project_id: str | None = None
         pid = find_investigation_project(investigation_id)
-        if pid is not None:
+        if pid is not None and (selected_session is None or investigation_id == pid):
             project = load_project(pid)
             if len(project.investigations) > 1:
                 multi_tab_project_id = pid
@@ -1230,10 +1098,14 @@ def publish_cmd(
         return
 
     if not inv.queries:
-        click.echo(f"Error: {inv.id!r} has no queries to publish. Add one with `jst query add`.", err=True)
+        click.echo(f"Error: {inv.id!r} has no selected queries to publish. Use investigation add to select content.", err=True)
         sys.exit(2)
 
     previous = last_publication(inv.id)
+    if previous is None and selected_session and selected_session.migrated_from:
+        legacy_id = selected_session.migrated_from.get("investigation")
+        if legacy_id and legacy_id != inv.id:
+            previous = last_publication(legacy_id)
     if mode == "update" and previous is None:
         click.echo(f"Error: {inv.id!r} hasn't been published from this computer yet. Publish it first.", err=True)
         sys.exit(2)
@@ -1264,7 +1136,8 @@ def publish_cmd(
         else:
             if pull.pulled:
                 inv = pull.investigation
-                persist_investigation(inv)
+                if not selected_session:
+                    persist_investigation(inv)
                 click.echo("Pulled edits made on the page: " + ", ".join(label(k) for k in pull.pulled) + ".")
             if pull.conflicts:
                 web_versions = pull.conflicts
@@ -1283,7 +1156,7 @@ def publish_cmd(
                     sys.exit(1)
 
     # The draft needs a terminal to edit in; scripts and agents skip it.
-    if not (yes or no_edit) and interactive:
+    if not (yes or no_edit) and interactive and not selected_session:
         from .investigation import persist_investigation
         from .investigation.publish_screens import edit_publish_draft
 
@@ -1323,8 +1196,8 @@ def publish_cmd(
                 api_key=api_key,
                 site_url=site,
                 publisher_name=publisher_name,
-                include_workspace=not exclude_workspace,
-                include_actions=not exclude_actions,
+                include_workspace=not exclude_workspace and selected_session is None,
+                include_actions=not exclude_actions and selected_session is None,
             )
         except QueriesChangedError as e:
             click.secho(f"Not updated: {e}", fg="yellow", err=True)
@@ -1355,8 +1228,8 @@ def publish_cmd(
             api_key=api_key,
             site_url=site,
             publisher_name=publisher_name,
-            include_workspace=not exclude_workspace,
-            include_actions=not exclude_actions,
+            include_workspace=not exclude_workspace and selected_session is None,
+            include_actions=not exclude_actions and selected_session is None,
         )
     except PublishError as e:
         click.secho(f"Error: {e}", fg="red", err=True)
@@ -1373,20 +1246,18 @@ def publish_cmd(
 @click.option(
     "--as",
     "new_id",
-    help="Save under this project / investigation id instead of the default",
+    help="Save under this ID instead of the default",
 )
 def clone_cmd(url: str | None, new_id: str | None) -> None:
-    """Clone a published investigation or a local project.
+    """Clone a local Session, a legacy project, or a published investigation.
 
-    With no argument, opens the same project picker as ``jst ls``, then prompts
-    for a name (default: ``<title> (branched)``) and copies the whole project.
-    Pass a local project id to skip the picker. Pass a publication URL or id to
-    clone from jeffersonst.io.
+    With no argument, opens the same picker as ``jst ls``. Pass a local ID to
+    skip the picker, or a publication URL or ID to clone from jeffersonst.io.
 
     \b
     jst clone
-    jst clone my-project
-    jst clone my-project --as my-project-branched
+    jst clone my-session
+    jst clone my-session --as my-session-branched
     jst clone https://www.jeffersonst.io/p/AbCdEf1234
     jst clone AbCdEf1234 --as my-copy
     """
@@ -1399,30 +1270,52 @@ def clone_cmd(url: str | None, new_id: str | None) -> None:
         open_investigation,
         set_active,
     )
-    from .investigation.project_picker import run_project_picker
+    from .investigation.project_picker import run_project_picker, run_session_picker
     from .investigation.project_store import project_exists
+    from .investigation.session_store import list_sessions, load_session, session_exists
+    from .ops.session_commands import execute
     from .publish import PublishError, clone_publication
 
     ensure_bootstrap()
 
-    # Local clone: no arg (picker) or an existing local project id.
     local_source: str | None = None
+    session_source: str | None = None
     if url is None:
         try:
             active = get_active()
-            active_project = active.project
-        except Exception:
-            active_project = None
-        selected = run_project_picker(active_project=active_project)
-        if selected is None:
+        except InvestigationError:
+            active = None
+        if list_sessions():
+            session_source = run_session_picker(active_session=active.session if active else None)
+        else:
+            local_source = run_project_picker(active_project=active.project if active else None)
+        if not (session_source or local_source):
             return
-        local_source = selected
     else:
         try:
-            if project_exists(url):
-                local_source = url
-        except InvestigationError:
-            local_source = None
+            local_session_exists = session_exists(url)
+            local_project_exists = project_exists(url)
+        except InvestigationError:  # Publication URLs and opaque IDs need not be local slugs.
+            local_session_exists = local_project_exists = False
+        if local_project_exists and (not local_session_exists or len(load_project(url).investigations) > 1):
+            local_source = url
+        elif local_session_exists:
+            session_source = url
+
+    if session_source is not None:
+        try:
+            source = load_session(session_source)
+            default_title = f"{source.title} (branched)"
+            title = click.prompt("Name for the clone", default=default_title) if sys.stdin.isatty() else default_title
+            result = execute("session.clone", {"id": new_id, "title": title}, session_id=session_source)
+            if result.status == "error":
+                raise InvestigationError(result.error)
+            sid = result.data["session_id"]
+            set_active(sid, session=sid, project=sid)
+        except (ValueError, InvestigationError, OSError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(f"Cloned Session {source.id!r} as {sid!r}. It's now active.")
+        return
 
     if local_source is not None:
         try:
@@ -1460,37 +1353,79 @@ def clone_cmd(url: str | None, new_id: str | None) -> None:
     set_active(inv.id)
     click.secho(f"Cloned {inv.title!r} as {inv.id!r}.", fg="green")
     click.echo(
-        "It's now active. Run `jst` to open it, or `jst query run 1` to rerun a query."
+        "It's now active. Run `jst` to open it, or `jst actions query run 1` to rerun a query."
     )
 
 
 @cli.command("preview")
 @click.argument("investigation_id", required=False, default=None)
 @click.option(
+    "--static",
+    "static_html",
+    is_flag=True,
+    help="One-shot static HTML write (legacy) instead of the live Session server",
+)
+@click.option(
+    "--port",
+    default=8765,
+    show_default=True,
+    help="Localhost port for the live Session preview server",
+)
+@click.option(
     "--no-open",
     is_flag=True,
-    help="Write the HTML file without opening a browser",
+    help="Do not open a browser tab (still serves / writes HTML)",
 )
-def preview_cmd(investigation_id: str | None, no_open: bool) -> None:
-    """Render a static HTML preview of a project or investigation.
+def preview_cmd(
+    investigation_id: str | None,
+    static_html: bool,
+    port: int,
+    no_open: bool,
+) -> None:
+    """Live Session preview in the browser (default), or ``--static`` HTML.
 
-    Defaults to the active project (``.active.yaml``), else the most recently
-    modified investigation. Pass a project id for multi-tab report queries,
-    remarks (click cited remarks to filter charts), and investigation chrome.
+    Defaults to the active Session. Live mode polls ``session.yaml`` and shows
+    queries, Notes and their saved views, and charts where available.
 
     \b
     jst preview
-    jst preview my-project
-    jst preview inv-1794531175
+    jst preview my-session
+    jst preview --static my-project
+    jst preview --port 9000
     """
     from .investigation import InvestigationError
-    from .preview import ProgressSpinner, preview_investigation
+    from .preview import ProgressSpinner
+
+    if static_html:
+        from .preview import preview_investigation
+
+        with ProgressSpinner() as progress:
+            try:
+                path = preview_investigation(
+                    client,
+                    investigation_id,
+                    open_browser=not no_open,
+                    progress=progress.update,
+                )
+            except InvestigationError as e:
+                progress.fail(str(e))
+                click.echo(f"Error: {e}", err=True)
+                sys.exit(2)
+            except Exception as e:
+                progress.fail(str(e))
+                click.echo(f"Error: {e}", err=True)
+                sys.exit(1)
+            progress.succeed(f"Wrote {path}")
+        return
+
+    from .browse import browse_session
 
     with ProgressSpinner() as progress:
         try:
-            path = preview_investigation(
+            browse_session(
                 client,
                 investigation_id,
+                port=port,
                 open_browser=not no_open,
                 progress=progress.update,
             )
@@ -1502,7 +1437,165 @@ def preview_cmd(investigation_id: str | None, no_open: bool) -> None:
             progress.fail(str(e))
             click.echo(f"Error: {e}", err=True)
             sys.exit(1)
-        progress.succeed(f"Wrote {path}")
+
+
+@cli.command("browse")
+@click.argument("session_id", required=False, default=None)
+@click.option(
+    "--port",
+    default=8765,
+    show_default=True,
+    help="Localhost port for the read-only live preview server",
+)
+@click.option(
+    "--no-open",
+    is_flag=True,
+    help="Do not open a browser tab",
+)
+def browse_cmd(session_id: str | None, port: int, no_open: bool) -> None:
+    """Alias for ``jst preview`` live Session UI (compat one release).
+
+    Prefer ``jst preview``. Polls Session YAML; Ctrl+C stops the server.
+
+    \b
+    jst browse
+    jst browse aerospace
+    jst browse --port 9000
+    """
+    from .browse import browse_session
+    from .investigation import InvestigationError
+    from .preview import ProgressSpinner
+
+    click.echo(
+        "Note: `jst browse` is an alias for `jst preview` (live). "
+        "Prefer `jst preview`.",
+        err=True,
+    )
+    with ProgressSpinner() as progress:
+        try:
+            browse_session(
+                client,
+                session_id,
+                port=port,
+                open_browser=not no_open,
+                progress=progress.update,
+            )
+        except InvestigationError as e:
+            progress.fail(str(e))
+            click.echo(f"Error: {e}", err=True)
+            sys.exit(2)
+        except Exception as e:
+            progress.fail(str(e))
+            click.echo(f"Error: {e}", err=True)
+            sys.exit(1)
+
+
+@cli.group("assistant")
+def assistant_group() -> None:
+    """Local Research assistant (llama.cpp + Qwen3.5-0.8B)."""
+
+
+@assistant_group.command("status")
+def assistant_status_cmd() -> None:
+    """Show whether the local GGUF / llama.cpp runtime is available."""
+    from .investigation.assistant_trace import assistant_log_path
+    from .investigation.local_llm import setup_status
+
+    info = setup_status()
+    click.echo(f"root: {info['root']}")
+    click.echo(f"model_path: {info['model_path']}")
+    click.echo(f"available: {info['available']}")
+    click.echo(f"runtime_ready: {info['runtime_ready']}")
+    click.echo(f"llama_cli: {info['llama_cli'] or '(not found)'}")
+    click.echo(f"bin_dir: {info['bin_dir']}")
+    click.echo(f"vendor_dir: {info['vendor_dir']}")
+    click.echo(f"env_sh: {info['env_sh']} (present={info['env_sh_present']})")
+    click.echo(f"llama_cpp_tag: {info['llama_cpp_tag']}")
+    click.echo(f"url: {info['url']}")
+    click.echo(f"assistant_log: {assistant_log_path()}")
+
+
+@assistant_group.command("log")
+@click.option(
+    "-n",
+    "--lines",
+    default=80,
+    show_default=True,
+    help="How many trailing raw log lines to include before formatting",
+)
+@click.option(
+    "--raw",
+    is_flag=True,
+    help="Print raw log lines instead of the readable narrative",
+)
+@click.option(
+    "--path-only",
+    is_flag=True,
+    help="Print the log path and exit",
+)
+def assistant_log_cmd(lines: int, raw: bool, path_only: bool) -> None:
+    """Show recent prompt→response telemetry (``~/.jstdata/logs/assistant.log``)."""
+    from .investigation.assistant_trace import (
+        assistant_log_path,
+        format_assistant_log,
+    )
+
+    path = assistant_log_path()
+    if path_only:
+        click.echo(str(path))
+        return
+    click.echo(f"# {path}")
+    if not path.is_file():
+        click.echo("(no assistant.log yet — ask something in the TUI first)")
+        return
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        click.echo(f"Error reading log: {exc}", err=True)
+        sys.exit(1)
+    n = max(1, int(lines))
+    if raw:
+        for line in text.splitlines()[-n:]:
+            click.echo(line)
+        return
+    click.echo(format_assistant_log(text, max_lines=n))
+
+
+@assistant_group.command("setup")
+@click.option(
+    "--url",
+    default=None,
+    help="Override GGUF download URL",
+)
+def assistant_setup_cmd(url: str | None) -> None:
+    """Install Qwen GGUF + llama.cpp entirely under ``~/.jstdata``."""
+    from .investigation.local_llm import ensure_assistant_runtime, setup_status
+    from .preview import ProgressSpinner
+
+    with ProgressSpinner() as progress:
+        try:
+            info = ensure_assistant_runtime(
+                url=url,
+                progress=progress.update,
+            )
+        except Exception as e:
+            progress.fail(str(e))
+            click.echo(f"Error: {e}", err=True)
+            sys.exit(1)
+        progress.succeed(
+            f"Assistant ready — model={info['model_path']} "
+            f"cli={info['llama_cli']}"
+        )
+    info = setup_status()
+    click.echo(
+        f"root: {info['root']}\n"
+        f"llama-cli: {info['llama_cli']}\n"
+        f"bin_dir (on PATH for jst): {info['bin_dir']}\n"
+        f"Optional shell PATH: source {info['env_sh']}"
+    )
+    if not info["runtime_ready"]:
+        click.echo("Warning: runtime still incomplete.", err=True)
+        sys.exit(1)
 
 
 @cli.command("ls")
@@ -1512,7 +1605,7 @@ def preview_cmd(investigation_id: str | None, no_open: bool) -> None:
     help="Print a plain text listing instead of the interactive picker",
 )
 def ls_cmd(plain: bool) -> None:
-    """Browse projects interactively (Enter opens). Use ``--plain`` to print.
+    """Browse Sessions interactively (Enter opens). Use ``--plain`` to print.
 
     \b
     jst ls
@@ -1525,24 +1618,29 @@ def ls_cmd(plain: bool) -> None:
         open_investigation,
         run_investigation_host,
     )
-    from .investigation.project_picker import run_project_picker
+    from .investigation.project_picker import run_project_picker, run_session_picker
     from .investigation.project_store import (
         list_projects,
         load_project,
         load_project_investigation,
     )
+    from .investigation.session_store import list_sessions, load_session
 
     ensure_bootstrap()
     try:
         active = get_active()
         active_project = active.project
         active_inv = active.investigation
+        active_session = active.session
     except Exception:
         active_project = None
         active_inv = None
+        active_session = None
 
+    session_ids = list_sessions()
     if not plain:
-        selected = run_project_picker(active_project=active_project)
+        selected = (run_session_picker(active_session=active_session) if session_ids
+                    else run_project_picker(active_project=active_project))
         if selected is None:
             return
         try:
@@ -1550,13 +1648,28 @@ def ls_cmd(plain: bool) -> None:
         except InvestigationError as e:
             click.echo(f"Error: {e}", err=True)
             sys.exit(2)
-        click.echo(f"Opened investigation {inv.id!r} ({inv.title})")
+        click.echo(f"Opened Session {inv.id!r} ({inv.title})")
         run_investigation_host(client)
+        return
+
+    if session_ids:
+        for sid in session_ids:
+            try:
+                session = load_session(sid)
+                title = session.title
+            except Exception:
+                title = "?"
+            marker = (
+                "*"
+                if sid in {active_session, active_inv, active_project}
+                else " "
+            )
+            click.echo(f"{marker} {sid:<28} {title}")
         return
 
     ids = list_projects()
     if not ids:
-        click.echo("No projects.")
+        click.echo("No sessions or projects.")
         return
     for pid in ids:
         try:
@@ -1588,230 +1701,11 @@ def ls_cmd(plain: bool) -> None:
     cls=_RetiredGroup,
     retirement_message=(
         "`jst query` is retired.\n"
-        "Use `jst actions query ls` (more query ops coming) "
-        "and `jst actions workspace show`.\n"
-        "Saved-query mutations also work inside `jst open` for now."
+        "Use `jst actions query ls` or `jst actions execute query.list`."
     ),
 )
 def query_group() -> None:
     """Retired — see ``jst actions query``."""
-
-
-@query_group.command("ls")
-def query_ls() -> None:
-    """List saved queries on the active investigation.
-
-    \b
-    jst query ls
-    """
-    from .investigation import InvestigationError, require_active_investigation
-
-    try:
-        inv, _ctx = require_active_investigation()
-    except InvestigationError as e:
-        click.echo(f"Error: {e}", err=True)
-        sys.exit(2)
-    if not inv.queries:
-        click.echo("No saved queries.")
-        return
-    for qid in sorted(inv.queries):
-        query = inv.queries[qid]
-        label = query.name or ""
-        click.echo(
-            f"{qid:>4}  {label:<32}  "
-            f"metric={len(query.metric)} entity={len(query.entity)} "
-            f"series={len(query.series)}"
-        )
-
-
-@query_group.command("show")
-@click.argument("query_id", type=int)
-def query_show(query_id: int) -> None:
-    """Print a saved query spec (no observations).
-
-    \b
-    jst query show 1
-    """
-    import yaml
-
-    from .investigation import InvestigationError, require_active_investigation
-
-    try:
-        inv, _ctx = require_active_investigation()
-        query = inv.get_query(query_id)
-    except InvestigationError as e:
-        click.echo(f"Error: {e}", err=True)
-        sys.exit(2)
-    click.echo(
-        yaml.safe_dump(query.to_dict(), sort_keys=False, allow_unicode=True),
-        nl=False,
-    )
-
-
-@query_group.command("inspect")
-@click.argument("query_id", type=int)
-@click.option("--limit", default=50, help="Max preview rows (default 50)")
-@click.option("--offset", default=0, help="Preview offset")
-@click.option(
-    "--format",
-    default="json",
-    help="Output format. Valid formats are: json, csv, pretty.",
-)
-def query_inspect(query_id: int, limit: int, offset: int, format: str) -> None:
-    """Resolved cartesian coverage (series counts, mismatches) — no observations.
-
-    \b
-    jst query inspect 1
-    jst query inspect 1 --format pretty
-    """
-    from .investigation import (
-        InvestigationError,
-        inspect_query,
-        require_active_investigation,
-    )
-
-    try:
-        inv, _ctx = require_active_investigation()
-        payload = inspect_query(
-            inv, query_id, client=client, limit=limit, offset=offset
-        )
-    except InvestigationError as e:
-        click.echo(f"Error: {e}", err=True)
-        sys.exit(2)
-    format_and_print(payload, format)
-
-
-@query_group.command("run")
-@click.argument("query_id", type=int)
-@click.option(
-    "--format",
-    default="pretty",
-    help="Output format. Valid formats are: json, csv, pretty.",
-)
-def query_run(query_id: int, format: str) -> None:
-    """Execute a saved query (cartesian metric × entity).
-
-    \b
-    jst query run 1
-    jst query run 1 --format csv
-    """
-    from .investigation import (
-        InvestigationError,
-        require_active_investigation,
-        run_query,
-    )
-
-    try:
-        inv, _ctx = require_active_investigation()
-        results = run_query(inv, query_id, client=client)
-    except InvestigationError as e:
-        click.echo(f"Error: {e}", err=True)
-        sys.exit(2)
-    format_and_print(results, format)
-
-
-@query_group.command("add")
-@click.option("--name", default=None, help="Display name")
-@click.option(
-    "--annotations",
-    default=None,
-    help="Freeform annotations (researcher commentary)",
-)
-@click.option(
-    "--notes",
-    default=None,
-    help="Legacy alias for --annotations",
-)
-@click.option("--metric", multiple=True, help="Metric ID. Repeatable.")
-@click.option("--entity", multiple=True, help="Entity ID. Repeatable.")
-@click.option("--series", multiple=True, help="Series ID. Repeatable.")
-@click.option(
-    "--frequency",
-    type=click.Choice(["Annual", "Quarterly", "Monthly", "Daily", "Intraday"]),
-)
-@click.option("--units", default=None, help="Persisted; not sent to /query yet")
-@click.option("--source", default=None, help="Persisted; not sent to /query yet")
-@click.option(
-    "--seasonal-adjustment",
-    "seasonal_adjustment",
-    default=None,
-    help="Persisted; not sent to /query yet",
-)
-@click.option("--taxonomy", default=None)
-@click.option("--head", type=int, default=None)
-@click.option("--tail", type=int, default=None)
-@click.option("--as-of", "as_of", default=None)
-@click.option("--sort-by", "sort_by", default=None)
-@click.option("--order-by", "order_by", default=None)
-@click.option(
-    "--from-workspace",
-    "from_workspace",
-    is_flag=True,
-    default=False,
-    help="Snapshot the investigation workspace into the new query",
-)
-def query_add(
-    name: str | None,
-    annotations: str | None,
-    notes: str | None,
-    metric: tuple[str, ...],
-    entity: tuple[str, ...],
-    series: tuple[str, ...],
-    frequency: str | None,
-    units: str | None,
-    source: str | None,
-    seasonal_adjustment: str | None,
-    taxonomy: str | None,
-    head: int | None,
-    tail: int | None,
-    as_of: str | None,
-    sort_by: str | None,
-    order_by: str | None,
-    from_workspace: bool,
-) -> None:
-    """Add a saved query to the active investigation (cartesian metric × entity).
-
-    \b
-    jst query add --metric gdp --entity france --entity usa --name "FR vs US"
-    jst query add --from-workspace --name scratch
-    """
-    from .investigation import (
-        InvestigationError,
-        add_query,
-        require_active_investigation,
-    )
-
-    try:
-        inv, _ctx = require_active_investigation()
-        query = add_query(
-            inv,
-            name=name,
-            annotations=annotations,
-            notes=notes,
-            metric=list(metric) or None,
-            entity=list(entity) or None,
-            series=list(series) or None,
-            frequency=frequency,
-            units=units,
-            source=source,
-            seasonal_adjustment=seasonal_adjustment,
-            taxonomy=taxonomy,
-            head=head,
-            tail=tail,
-            as_of=as_of,
-            sort_by=sort_by,
-            order_by=order_by,
-            from_workspace=from_workspace,
-        )
-    except InvestigationError as e:
-        click.echo(f"Error: {e}", err=True)
-        sys.exit(2)
-    click.echo(
-        f"Added query {query.id}"
-        + (f" {query.name!r}" if query.name else "")
-        + f" metric={len(query.metric)} entity={len(query.entity)} "
-        f"series={len(query.series)}"
-    )
 
 
 if __name__ == "__main__":

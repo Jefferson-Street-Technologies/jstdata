@@ -26,6 +26,8 @@ def _echo_result(result: OperationResult, *, format: str = "json") -> None:
         click.echo(
             f"event={result.event_id} status={result.status} op={result.operation}"
         )
+        if result.audit_warning:
+            click.echo(result.audit_warning, err=True)
         if result.error:
             click.echo(f"error: {result.error}", err=True)
         elif result.data is not None:
@@ -83,22 +85,115 @@ def _refresh_option(fn):
         "``jst actions --actor agent search entities …``."
     ),
 )
+@click.option("--session", "session_id", help="Target a local Session by ID.")
 @click.pass_context
-def actions_group(ctx, actor: str) -> None:
+def actions_group(ctx, actor: str, session_id: Optional[str]) -> None:
     """Logged research operations (shared by humans and agents).
 
     Prefer this over ``jst api`` / ``jst action`` / ``jst query``.
-    Pass ``--project`` and ``--investigation`` explicitly when mutating state.
+    Pass ``--session`` explicitly when mutating state.
     Agents should set ``--actor agent`` (or ``JST_ACTOR``).
     """
-    from .ops import set_default_actor
+    from .ops.runner import reset_default_actor, set_default_actor
+    from .ops.targeting import active_session_override
 
     ctx.ensure_object(dict)
     label = (actor or "cli").strip() or "cli"
     ctx.obj["actor"] = label
-    set_default_actor(label)
+    ctx.obj["session_id"] = session_id
+    actor_token = set_default_actor(label)
+    token = active_session_override.set(session_id)
+    ctx.call_on_close(lambda: reset_default_actor(actor_token))
+    ctx.call_on_close(lambda: active_session_override.reset(token))
     if ctx.invoked_subcommand is None:
         click.echo(ctx.get_help())
+
+
+def _canonical_cli_session(project, investigation):
+    from .investigation.model import InvestigationError
+    from .investigation.project_store import load_project
+    from .investigation.session_store import find_session_for_investigation, session_exists
+    from .ops.session_commands import session_id_for
+    from .ops.targeting import active_session_override
+
+    if project or investigation:
+        if active_session_override.get():
+            raise click.ClickException("Use --session or legacy targeting flags, not both.")
+        if not investigation:
+            try:
+                investigation = next(iter(load_project(project).investigations), None)
+            except InvestigationError:
+                investigation = project if session_exists(project) else None
+        return (find_session_for_investigation(investigation, project_id=project)
+                if investigation else None)
+    try:
+        return session_id_for()
+    except ValueError:
+        return None
+
+
+def _execute_cli(operation, inputs, session_id):
+    from .ops.session_commands import execute
+    from .investigation.model import InvestigationError
+
+    try:
+        return execute(operation, inputs, client=_client(), session_id=session_id)
+    except (ValueError, InvestigationError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _session_command(ctx, operation, payload, fmt):
+    try:
+        inputs = json.loads(payload)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    _echo_result(_execute_cli(operation, inputs, ctx.obj.get("session_id")), format=fmt)
+
+
+@actions_group.command("execute")
+@click.argument("operation", required=False)
+@click.option("--input", "payload", default="{}", help="JSON object, or '-' for stdin.")
+@_format_option
+@click.pass_context
+def execute_cmd(ctx, operation, payload, fmt):
+    """Run an operation from the same catalog as the palette and assistant."""
+    from .ops.session_commands import COMMANDS
+
+    if operation is None:
+        click.echo(json.dumps({
+            name: {"help": spec.help, "fields": spec.keys, "writes": spec.writes}
+            for name, spec in COMMANDS.items()
+        }, indent=2))
+        return
+    if payload == "-":
+        payload = click.get_text_stream("stdin").read()
+    _session_command(ctx, operation, payload, fmt)
+
+
+def _register_session_commands():
+    """Expose domain commands by name without a second set of handlers."""
+    from .ops.session_commands import COMMANDS
+
+    def command(name, spec):
+        @click.option("--input", "payload", default="{}", help="JSON object, or '-' for stdin.")
+        @_format_option
+        @click.pass_context
+        def invoke(ctx, payload, fmt):
+            if payload == "-":
+                payload = click.get_text_stream("stdin").read()
+            _session_command(ctx, name, payload, fmt)
+        fields = f" Input fields: {', '.join(spec.keys)}." if spec.keys else ""
+        return click.command(name.split(".", 1)[1], help=spec.help + "." + fields)(invoke)
+
+    for domain in ("session", "note", "table", "investigation", "history"):
+        group = click.Group(name=domain, help=f"{domain.title()} operations.")
+        for name, spec in COMMANDS.items():
+            if name.startswith(domain + "."):
+                group.add_command(command(name, spec))
+        actions_group.add_command(group)
+
+
+_register_session_commands()
 
 
 @actions_group.group("search")
@@ -433,7 +528,7 @@ def coverage_cmd(
     _echo_result(result, format=fmt)
 
 
-@actions_group.group("workspace")
+@actions_group.group("workspace", hidden=True)
 def workspace_group() -> None:
     """Stage and inspect research intent (no observations)."""
 
@@ -446,6 +541,9 @@ def workspace_show_cmd(
     investigation: Optional[str],
     fmt: str,
 ) -> None:
+    if _canonical_cli_session(project, investigation):
+        raise click.ClickException("Legacy command: use jst actions session show (legacy resources are in its compatibility archive) for a Session.")
+
     result = disc.workspace_show(
         project=project, investigation=investigation
     )
@@ -466,6 +564,9 @@ def workspace_add_cmd(
     investigation: Optional[str],
     fmt: str,
 ) -> None:
+    if _canonical_cli_session(project, investigation):
+        raise click.ClickException("Legacy command: use jst actions query patch for a Session.")
+
     from .ops import workspace_ops as ws
 
     result = ws.workspace_add(
@@ -488,6 +589,9 @@ def workspace_rm_cmd(
     investigation: Optional[str],
     fmt: str,
 ) -> None:
+    if _canonical_cli_session(project, investigation):
+        raise click.ClickException("Legacy command: use jst actions query patch for a Session.")
+
     from .ops import workspace_ops as ws
 
     result = ws.workspace_rm(
@@ -511,6 +615,10 @@ def query_ls_cmd(
     investigation: Optional[str],
     fmt: str,
 ) -> None:
+    if sid := _canonical_cli_session(project, investigation):
+        _echo_result(_execute_cli("query.list", {}, sid), format=fmt)
+        return
+
     result = disc.list_saved_queries(
         project=project, investigation=investigation
     )
@@ -528,6 +636,10 @@ def query_show_cmd(
     fmt: str,
 ) -> None:
     from .ops import query_ops
+
+    if sid := _canonical_cli_session(project, investigation):
+        _echo_result(_execute_cli("query.show", {"query_id": query_id}, sid), format=fmt)
+        return
 
     result = query_ops.show_query_op(
         query_id, project=project, investigation=investigation
@@ -552,6 +664,10 @@ def query_inspect_cmd(
     fmt: str,
 ) -> None:
     from .ops import query_ops
+
+    if sid := _canonical_cli_session(project, investigation):
+        _echo_result(_execute_cli("query.inspect", {"query_id": query_id, "limit": limit, "offset": offset}, sid), format=fmt)
+        return
 
     result = query_ops.inspect_query_op(
         _client(),
@@ -616,6 +732,33 @@ def query_run_cmd(
     from pathlib import Path
 
     from .ops import query_ops
+
+    if sid := _canonical_cli_session(project, investigation):
+        from .ops.result import OperationError
+
+        try:
+            if query_id is not None:
+                request = {"query_id": query_id}
+            else:
+                data, _ = query_ops._spec_from_inputs(
+                    query_id=None, spec_path=Path(spec) if spec else None,
+                    metric=metric, entity=entity, series=series, frequency=frequency, taxonomy=taxonomy,
+                    head=head, tail=tail, as_of=as_of, sort_by=sort_by, order_by=order_by, name=name,
+                    target_inv=None,
+                )
+                request = {"spec": data}
+            result = _execute_cli("query.run", request, sid)
+            if save and query_id is None and result.status != "error":
+                saved = _execute_cli("query.add", request["spec"], sid)
+                if saved.status == "error":
+                    raise click.ClickException(saved.error)
+                result.data.update(saved_query_id=saved.data["query_id"], query=saved.data["query"])
+                if saved.audit_warning:
+                    result.audit_warning = saved.audit_warning
+            _echo_result(result, format=fmt)
+        except OperationError as exc:
+            raise click.ClickException(str(exc)) from exc
+        return
 
     result = query_ops.run_query_op(
         _client(),
@@ -682,6 +825,15 @@ def query_add_cmd(
 ) -> None:
     from .ops import query_ops
 
+    if sid := _canonical_cli_session(project, investigation):
+        if in_report or from_workspace or annotations:
+            raise click.ClickException("Use a private query, a Note for prose, and investigation add to select publication content.")
+        request = {"metric": list(metric), "entity": list(entity), "series": list(series),
+                   "name": name, "frequency": frequency, "taxonomy": taxonomy, "head": head, "tail": tail,
+                   "as_of": as_of, "sort_by": sort_by, "order_by": order_by}
+        _echo_result(_execute_cli("query.add", {k: v for k, v in request.items() if v is not None}, sid), format=fmt)
+        return
+
     result = query_ops.add_query_op(
         metric=metric or None,
         entity=entity or None,
@@ -714,6 +866,10 @@ def query_rm_cmd(
     fmt: str,
 ) -> None:
     from .ops import query_ops
+
+    if sid := _canonical_cli_session(project, investigation):
+        _echo_result(_execute_cli("query.remove", {"query_id": query_id}, sid), format=fmt)
+        return
 
     result = query_ops.remove_query_op(
         query_id, project=project, investigation=investigation
@@ -757,6 +913,14 @@ def query_patch_cmd(
     from .ops import query_ops
     from .ops.result import OperationError
 
+    if sid := _canonical_cli_session(project, investigation):
+        request = {"query_id": query_id, "add_metric": list(add_metric), "add_entity": list(add_entity),
+                   "add_series": list(add_series), "remove_metric": list(remove_metric),
+                   "remove_entity": list(remove_entity), "remove_series": list(remove_series),
+                   "frequency": frequency, "clear_frequency": clear_frequency, "head": head, "tail": tail, "name": name}
+        _echo_result(_execute_cli("query.patch", {k: v for k, v in request.items() if v is not None}, sid), format=fmt)
+        return
+
     try:
         result = query_ops.patch_query_op(
             query_id,
@@ -780,7 +944,7 @@ def query_patch_cmd(
     _echo_result(result, format=fmt)
 
 
-@actions_group.group("remark")
+@actions_group.group("remark", hidden=True)
 def remark_group() -> None:
     """Add or remove query remarks (logged)."""
 
@@ -805,6 +969,9 @@ def remark_add_cmd(
     investigation: Optional[str],
     fmt: str,
 ) -> None:
+    if _canonical_cli_session(project, investigation):
+        raise click.ClickException("Legacy command: use jst actions note add for a Session.")
+
     from .ops import query_ops
     from .ops.result import OperationError
 
@@ -838,6 +1005,9 @@ def remark_rm_cmd(
     fmt: str,
 ) -> None:
     """Remove remark by 1-based index."""
+    if _canonical_cli_session(project, investigation):
+        raise click.ClickException("Legacy command: use jst actions note remove for a Session.")
+
     from .ops import query_ops
     from .ops.result import OperationError
 
@@ -875,6 +1045,9 @@ def promote_cmd(
     fmt: str,
 ) -> None:
     """Promote an action-log event or saved query into the report."""
+    if _canonical_cli_session(project, investigation):
+        raise click.ClickException("Legacy command: use jst actions investigation add for a Session.")
+
     from .ops import curation as cur
 
     if query_id is not None:
@@ -899,7 +1072,7 @@ def promote_cmd(
     _echo_result(result, format=fmt)
 
 
-@actions_group.command("copy")
+@actions_group.command("copy", hidden=True)
 @click.option("--project", required=True, help="Project id")
 @click.option("--from", "source_id", required=True, help="Source investigation id")
 @click.option("--to", "dest_id", required=True, help="Destination investigation id")
@@ -921,6 +1094,8 @@ def copy_cmd(
     """Copy workspace ids / queries across investigations (no API calls)."""
     from .ops import curation as cur
 
+    if _canonical_cli_session(project, source_id) or _canonical_cli_session(project, dest_id):
+        raise click.ClickException("Legacy copy cannot write a Session. Use query.show and query.add.")
     result = cur.copy_across_investigations(
         project_id=project,
         source_id=source_id,
@@ -1054,7 +1229,7 @@ def rerun_cmd(event_id: str, refresh: bool, fmt: str) -> None:
     _echo_result(result, format=fmt)
 
 
-@actions_group.command("annotate")
+@actions_group.command("annotate", hidden=True)
 @click.option("--text", required=True, help="Annotation / commentary text")
 @click.option("--query", "query_id", type=int, default=None)
 @click.option("--series", default=None, help="Series id for notes_on")
@@ -1076,6 +1251,12 @@ def annotate_cmd(
     from .ops import workspace_ops as ws
     from .ops.result import OperationError
 
+    if sid := _canonical_cli_session(project, investigation):
+        _echo_result(_execute_cli("note.add", {
+            "text": text, "query_id": query_id, "series": [series] if series else [],
+            "from": date_from, "to": date_to,
+        }, sid), format=fmt)
+        return
     try:
         result = ws.annotate_op(
             text,
@@ -1105,6 +1286,9 @@ def state_cmd(
     """Show investigation research state + recent action-log events."""
     from .ops import workspace_ops as ws
 
+    if sid := _canonical_cli_session(project, investigation):
+        _echo_result(_execute_cli("session.show", {}, sid), format=fmt)
+        return
     result = ws.state_show(
         project=project,
         investigation=investigation,

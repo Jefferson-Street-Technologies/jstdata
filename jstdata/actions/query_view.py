@@ -1354,7 +1354,8 @@ class QueryScreen(BaseScreen):
     BINDINGS = [
         Binding("r", "load", "Refresh", key_display="r"),
         Binding("R", "annotate", "Add remark", show=False),
-        Binding("A", "pick_remark", "Pick remark", show=False, priority=True),
+        # Do not steal Shift+A from the host Assistant (priority would win).
+        Binding("A", "pick_remark", "Pick remark", show=False),
         Binding("t", "mode_table", "Table", show=False),
         Binding("c", "mode_chart", "Chart", show=False),
         Binding("E", "add_entity", "Add entity", show=False),
@@ -1859,7 +1860,7 @@ class QueryScreen(BaseScreen):
             if inv is None:
                 raise RuntimeError("No investigation loaded")
             return inv.get_query(self.query_id)
-        return Query.from_workspace(self.workspace, query_id=0, name="workspace")
+        return Query.from_workspace(self.workspace, query_id=0, name="Selection")
 
     def _render_idle(self) -> None:
         try:
@@ -2547,13 +2548,6 @@ class QueryScreen(BaseScreen):
                 self._resync_after_op()
             except Exception as exc:  # noqa: BLE001
                 self.notify(str(exc), severity="error")
-            # Mint a fresh empty draft slot after auto-promote.
-            ensure = getattr(self.app, "ensure_draft_query", None)
-            if callable(ensure):
-                try:
-                    ensure(reset=True)
-                except Exception:  # noqa: BLE001
-                    pass
             refresh = getattr(self.app, "refresh_shell_chrome", None)
             if callable(refresh):
                 refresh()
@@ -3445,7 +3439,7 @@ class QueryScreen(BaseScreen):
             self.notify("Run the query first", severity="warning")
             return
         EXPORT_DIR.mkdir(parents=True, exist_ok=True)
-        tag = f"q{self.query_id}" if self.query_id is not None else "workspace"
+        tag = f"q{self.query_id}" if self.query_id is not None else "query"
         path = EXPORT_DIR / f"{tag}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
         path.write_text(records_to_csv(self._records), encoding="utf-8")
         self.notify(f"Wrote {path}")
@@ -3636,7 +3630,7 @@ class QueryScreen(BaseScreen):
             labels=labels,
         )
         if not added:
-            self.notify("Already in workspace", severity="warning")
+            self.notify("Already collected", severity="warning")
             return
         self.notify("Collected " + ", ".join(added))
 
@@ -3734,7 +3728,7 @@ class QueryScreen(BaseScreen):
         }
         if action in loaded:
             return self._loaded and not self._busy
-        return True
+        return super().check_action(action, parameters)
 
     @on(ListView.Highlighted, "#query-series")
     def on_series_highlighted(self, event: ListView.Highlighted) -> None:
@@ -3798,7 +3792,7 @@ QUERY_VIEW = register(
             ActionArgument(
                 name="query_id",
                 type="integer",
-                description="Saved query id (omit to run the workspace bag)",
+                description="Saved query id",
             ),
         ),
         bindings=(

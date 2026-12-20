@@ -226,44 +226,8 @@ def test_opening_another_investigation_ends_tutorial(tmp_path):
     asyncio.run(run())
 
 
-def test_coach_follows_into_workspace_drawer(tmp_path):
-    from jstdata.investigation.workspace_drawer import WorkspaceDrawer
-
-    mark_prompted(tmp_path)
-
-    async def run():
-        _, app = _host(tmp_path, start_tutorial="big-tech-gross-profit")
-        async with app.run_test() as pilot:
-            await pilot.pause(0.5)
-            base = app.screen
-            await pilot.press("colon")
-            await pilot.pause()
-            await pilot.press(*"workspace", "enter")
-            await pilot.pause(0.5)
-            assert isinstance(app.screen, WorkspaceDrawer)
-            assert app._coach_screen is app.screen  # instructions stay visible
-            await pilot.press("escape")
-            await pilot.pause(0.5)
-            assert app._coach_screen is base and app._coach_bar.is_attached
-
-    asyncio.run(run())
-
-
-async def _push_home_hub(app, pilot):
-    """Open the five-destination HomeScreen hub.
-
-    The host lands on ResearchRootScreen since the chart-first shell
-    (bf7e18a), so the hub is pushed explicitly.
-    """
-    from jstdata.investigation.home import HomeScreen
-
-    await app.push_screen(HomeScreen(app.client, app.workspace))
-    await pilot.pause()
-    assert isinstance(app.screen, HomeScreen)
-
-
-def test_queries_destination_highlights_create_row(tmp_path):
-    from textual.widgets import ListView
+def test_research_new_query_opens_search_without_staging(tmp_path):
+    from jstdata.investigation.universal_search import UniversalSearchModal
 
     mark_prompted(tmp_path)
 
@@ -271,15 +235,16 @@ def test_queries_destination_highlights_create_row(tmp_path):
         _, app = _host(tmp_path)
         async with app.run_test() as pilot:
             await pilot.pause()
-            app.workspace.add_metric("gdp")
-            app.workspace.add_entity("france")
-            await _push_home_hub(app, pilot)
-            await pilot.press("5")
+            await pilot.press("2")
             await pilot.pause()
-            assert app.screen.query_one("#home-list", ListView).index == 0
-            await pilot.press("enter")  # "Create from workspace"
-            await pilot.pause(0.5)
-            assert len(app.investigation.queries) == 1
+            await pilot.press("N")
+            await pilot.pause()
+            assert isinstance(app.screen, UniversalSearchModal)
+            assert app.screen.context == "new_query"
+            assert not app.investigation.queries
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not app.investigation.queries
 
     asyncio.run(run())
 
@@ -294,11 +259,13 @@ def test_tip_for_follows_screen_destination_and_focus():
     assert 'Press "Space" to collect' in tip_for(
         CoachSnapshot(screen="HomeScreen", home_dest="search")
     )
-    assert "Chart/Table" in tip_for(CoachSnapshot(screen="QueryScreen"))
-    assert "Legend chips" in tip_for(CoachSnapshot(screen="QueryScreen"))
+    assert "Research tables" in tip_for(CoachSnapshot(screen="QueryScreen"))
+    assert "TS/CS/MM" in tip_for(CoachSnapshot(screen="QueryScreen"))
     assert '"Esc" to leave the box' in tip_for(
         CoachSnapshot(screen="QueryScreen", focus_in_input=True)
     )
+    assert "CS/TS/MM" in tip_for(CoachSnapshot(screen="TableScreen"))
+
     assert 'Press "/" to search' in tip_for(CoachSnapshot(screen="SomethingNew"))
     for text in (
         tip_for(CoachSnapshot(screen=s, home_dest=d))
@@ -361,29 +328,6 @@ def test_tip_bar_shows_and_hides(tmp_path):
     asyncio.run(run())
 
 
-def test_workspace_destination_highlights_first_item(tmp_path):
-    from textual.widgets import ListView
-
-    mark_prompted(tmp_path)
-
-    async def run():
-        _, app = _host(tmp_path)
-        async with app.run_test() as pilot:
-            await pilot.pause()
-            app.workspace.add_metric("gdp")
-            app.workspace.add_entity("france")
-            await _push_home_hub(app, pilot)
-            await pilot.press("4")
-            await pilot.pause()
-            assert app.screen.query_one("#home-list", ListView).index == 1
-            await pilot.press("backspace")  # acts on the highlighted metric
-            await pilot.pause(0.3)
-            assert app.workspace.metric == []
-            assert app.workspace.entity == ["france"]
-
-    asyncio.run(run())
-
-
 def test_tips_nudge_the_next_thing_to_collect():
     from jstdata.onboarding import tip_for
 
@@ -398,20 +342,19 @@ def test_tips_nudge_the_next_thing_to_collect():
     metric_only = tip_for(CoachSnapshot(metrics=("m",), **search))
     assert "Next, add the companies or countries" in metric_only
     both = dict(metrics=("m",), entities=("a",))
-    # "c" only works on the Workspace / Queries destinations; say how to get there.
-    ws = tip_for(CoachSnapshot(screen="HomeScreen", home_dest="workspace", **both))
+    ws = tip_for(CoachSnapshot(screen="HomeScreen", home_dest="queries", **both))
     assert 'Press "c"' in ws
     in_search = tip_for(CoachSnapshot(**both, **search))
-    assert 'Keep adding with "Space"' in in_search and '"2" for Workspace' in in_search
+    assert 'Keep adding with "Space"' in in_search and '"Q" for Queries' in in_search
     menu_ready = tip_for(CoachSnapshot(screen="HomeScreen", **both))
-    assert 'Press "2" to review the workspace' in menu_ready
+    assert 'Press "Q"' in menu_ready and "Queries" in menu_ready
     # Query already saved: back to the destination tip.
     done = tip_for(
         CoachSnapshot(screen="HomeScreen", metrics=("m",), entities=("a",), query_count=1)
     )
     assert '"c"' not in done
     # Detail views keep their own tip; typing still wins everywhere.
-    assert "Chart/Table" in tip_for(
+    assert "Research tables" in tip_for(
         CoachSnapshot(screen="QueryScreen", entities=("a", "b"))
     )
     assert "typing" in tip_for(

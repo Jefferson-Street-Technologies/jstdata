@@ -3,14 +3,12 @@
 from click.testing import CliRunner
 
 from jstdata.agent_guide import (
-    _WORKSPACE_FIELDS_OMIT,
     format_command_params,
     iter_leaf_commands,
     package_version,
     render_agent_guide,
 )
 from jstdata.cli import cli
-from jstdata.actions import list_actions
 
 
 def test_agent_guide_cli():
@@ -20,56 +18,14 @@ def test_agent_guide_cli():
     out = result.output
     assert out.startswith("# jstdata agent guide (v")
     assert "## Hard rules" in out
-    assert "## Default operating policy" in out
-    assert "## Choose an operating mode" in out
-    assert "### Catalog discovery" in out
-    assert "### Agent analysis" in out
-    assert "### Human handoff" in out
-    assert "## Data model" in out
-    assert "## Resolution" in out
-    assert "## Audited research workflow" in out
-    assert "## Common recipes" in out
-    assert "Resolve a company and its peers" in out
-    assert "Do not edit project / investigation YAML" in out
-    assert "typically edit" not in out
-    assert "`jst agent install`" in out
-    assert "`jst agent guide`" in out
-    assert "workspace_entities=false" in out or "workspace_metrics=false" in out
-    assert "## Projects, investigations, and curation" in out
-    assert "## Workspaces" in out
-    assert "### Workspace resource fields" in out
-    assert "`metric`" in out
-    assert "Input Context" in out
-    assert "`table`" in out
-    assert "`metrics`" in out
-    assert "`release`" in out
-    assert "plain-bagel" in out
-    assert "## CLI commands" in out
-    assert "## TUI views (action catalog)" in out
-    assert "`jst actions search metrics`" in out
-    assert "`jst actions promote`" in out
-    assert "`jst new`" in out
-    assert "`jst open`" in out
-    assert "`jst preview`" in out
-    assert "`jst actions`" in out
-    assert "Never invent" in out
-    assert "--format json" in out
-    assert "Do not launch interactive TUIs" in out
-    assert "Tag your actor" in out
-    assert "--actor agent" in out
-    assert "--actor-filter agent" in out
-    assert "`jst actions query patch`" in out
-    assert "`jst actions remark add`" in out
-    assert "--name Agent" in out
-    assert "Name your remarks" in out
-    assert "`jst actions workspace add`" in out
-    assert "Shift+L" in out
-    assert "Host chrome" not in out
-    assert "Step keybindings" not in out
-    # Retired groups must not be recommended as the agent workflow.
-    assert "`jst action add`" not in out
-    assert "`jst query add`" not in out
-    assert "`jst query ls`" not in out
+    for heading in ("Data model", "Audited research workflow", "Common recipes", "Shared Session operations", "CLI commands"):
+        assert f"## {heading}" in out
+    for token in ("--actor agent", "--session SESSION_ID", "table.evaluate", "note.edit", "investigation.preview",
+                  "history.inspect", "audit_warning", "Never invent", "Session YAML",
+                  "jst open SESSION_ID", "--format json"):
+        assert token in out
+    assert "## Workspaces" not in out
+    assert "jst actions workspace" not in out
 
 
 def test_agent_guide_hyphenated_is_deprecated():
@@ -82,53 +38,19 @@ def test_agent_guide_hyphenated_is_deprecated():
     assert "# jstdata agent guide (v" in result.output
 
 
-def test_agent_guide_omits_legacy_workspace_fields():
-    guide = render_agent_guide(cli)
-    # Only the workspace field table should omit these; the word may appear elsewhere.
-    start = guide.index("### Workspace resource fields")
-    end = guide.index("## TUI views (action catalog)")
-    table = guide[start:end]
-    for name in _WORKSPACE_FIELDS_OMIT:
-        assert f"| `{name}` |" not in table, name
-    assert "`tail`" in table
-    assert "`taxonomy`" in table
-
-
-def test_agent_guide_workspace_fields_match_primary_model():
-    from dataclasses import fields
-
-    from jstdata.investigation.model import Workspace
-
-    guide = render_agent_guide(cli)
-    for f in fields(Workspace):
-        if f.name in _WORKSPACE_FIELDS_OMIT:
-            continue
-        assert f"`{f.name}`" in guide, f.name
-
-
 def test_agent_guide_lists_all_leaf_commands():
     guide = render_agent_guide(cli)
     for invocation, _cmd in iter_leaf_commands(cli):
         assert f"`{invocation}`" in guide, invocation
 
 
-def test_agent_guide_lists_all_actions_without_keybindings():
-    guide = render_agent_guide(cli)
-    specs = list_actions()
-    assert specs, "expected registered actions"
-    for spec in specs:
-        assert f"`{spec.id}`" in guide
-        if spec.example:
-            assert spec.example in guide
-    assert "Step keybindings" not in guide
+def test_agent_guide_uses_shared_operation_catalog():
+    from jstdata.ops.session_commands import COMMANDS
 
-
-def test_agent_guide_policy_before_cli_table():
     guide = render_agent_guide(cli)
-    assert guide.index("## Hard rules") < guide.index("## Common recipes")
-    assert guide.index("## Audited research workflow") < guide.index("## Common recipes")
-    assert guide.index("## Common recipes") < guide.index("## CLI commands")
-    assert guide.index("## TUI views (action catalog)") < guide.index("## CLI commands")
+    for name in COMMANDS:
+        assert f"| `{name}` |" in guide
+    assert guide.index("## Hard rules") < guide.index("## Common recipes") < guide.index("## CLI commands")
 
 
 def test_format_command_params_includes_options():

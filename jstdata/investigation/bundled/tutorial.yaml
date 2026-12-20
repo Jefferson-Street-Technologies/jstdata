@@ -4,14 +4,14 @@ workspace:
   id: 0
   label: Scratch
   description: >-
-    An empty workspace to stage metrics, entities, and series as you explore.
+    An empty investigation for exploring metrics, entities, and series.
     Hand-edit this investigation YAML or use step UIs; V0 keeps structural
     action changes in the file / Python API.
 actions:
 - id: 0
   type: home
   description: >-
-    Home lists the primitives: Search, Workspace, Table, Query.
+    Home lists Search, Actions, and Queries.
     Enter opens one. g always returns here. Space on a view collects
-    into the workspace. Query runs cartesian metric × entity as JSON.
+    it. Query runs cartesian metric × entity as JSON.
   args: {}

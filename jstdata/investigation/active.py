@@ -16,17 +16,20 @@ ACTIVE_FILENAME = ".active.yaml"
 
 @dataclass
 class ActiveContext:
-    """Currently focused project / investigation / workspace / action.
+    """Currently focused session / investigation / workspace / action.
 
-    ``project`` is optional for legacy ``.active.yaml`` files; loaders resolve
-    it from the investigation when missing. Bare ``jst`` may use this pointer;
-    agents must pass explicit ``--project`` / ``--investigation``.
+    ``session`` is the preferred pointer (one Session open at a time).
+    ``project`` / ``investigation`` remain for legacy ``.active.yaml`` files
+    and agent ``--project`` / ``--investigation`` flags (often equal to the
+    session id after migration). Bare ``jst`` may use this pointer; agents
+    should still pass explicit targets.
     """
 
     investigation: str
     workspace: int = DEFAULT_WORKSPACE_ID
     action: int = ROOT_ACTION_ID
     project: Optional[str] = None
+    session: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -36,16 +39,26 @@ class ActiveContext:
         }
         if self.project is not None:
             data["project"] = self.project
+        if self.session is not None:
+            data["session"] = self.session
         return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ActiveContext:
         if not isinstance(data, Mapping):
             raise InvestigationError("Active context must be a mapping.")
+        session = data.get("session")
+        if session is not None and not isinstance(session, str):
+            raise InvestigationError(
+                "Active context 'session' must be a string when set."
+            )
         inv = data.get("investigation")
+        if (not inv or not isinstance(inv, str)) and session:
+            inv = session
         if not inv or not isinstance(inv, str):
             raise InvestigationError(
-                "Active context requires a string 'investigation'."
+                "Active context requires a string 'investigation' "
+                "(or 'session')."
             )
         project = data.get("project")
         if project is not None and not isinstance(project, str):
@@ -69,6 +82,7 @@ class ActiveContext:
             workspace=workspace,
             action=action,
             project=project,
+            session=session,
         )
 
 

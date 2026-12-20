@@ -144,7 +144,7 @@ def resource_inspector_copy(resource: Any, resource_type: str) -> str:
             "",
             "[bold #4ade80]AVAILABLE ACTIONS[/]",
             "↵  Open view",
-            "Space  Add to workspace",
+            "Space  Collect",
         ]
     )
     return "\n".join(lines)
@@ -388,6 +388,14 @@ class SearchDrawer(ModalScreen[None]):
                 self.app.remember_label(resource.id, _resource_label(resource))
             return True
 
+        # Prefer query membership when the host exposes collect-onto-query.
+        collect = getattr(self.app, "_collect_resource", None)
+        if callable(collect) and resource_type in {"metric", "entity", "series"}:
+            if hasattr(self.app, "remember_label"):
+                self.app.remember_label(resource.id, _resource_label(resource))
+            collect(resource_type, resource.id)
+            return True
+
         if isinstance(resource, Metric) or resource_type == "metric":
             added = self.workspace.add_metric(resource.id)
         elif isinstance(resource, Entity) or resource_type == "entity":
@@ -418,12 +426,13 @@ class SearchDrawer(ModalScreen[None]):
                 )
             else:
                 self.notify(
-                    f"{row.resource.id} already in workspace", severity="warning"
+                    f"{row.resource.id} already on query", severity="warning"
                 )
             return
         if row.resource_type == "taxonomy":
             self.notify(f"Taxonomy set to {row.resource.id}")
-        else:
+        elif not callable(getattr(self.app, "_collect_resource", None)):
+            # Host collect already notifies; legacy workspace path still does.
             self.notify(f"Added {row.resource.id}")
         persist = getattr(self.app, "persist_active_workspace", None)
         if callable(persist):

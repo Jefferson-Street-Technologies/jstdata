@@ -23,6 +23,7 @@ from .data import (
     RemarkView,
     SeriesLine,
 )
+from ..investigation.session import Session
 
 
 @lru_cache(maxsize=1)
@@ -68,8 +69,8 @@ def _esc(value: Optional[str]) -> str:
     return html.escape(str(value), quote=True)
 
 
-def _format_published(dt: datetime) -> str:
-    return f"Published {dt.strftime('%b')} {dt.day}, {dt.year}"
+def _format_published(dt: datetime, *, label: str = "Published") -> str:
+    return f"{label} {dt.strftime('%b')} {dt.day}, {dt.year}"
 
 
 def _format_value(value: float, *, percent: bool) -> str:
@@ -1125,17 +1126,111 @@ _CHART_JS = r"""
 """
 
 
+def render_session_sections(session: Session) -> str:
+    """Render the local Session document, Notes, and named queries."""
+    notes = []
+    views = {}
+    for note in session.notes.values():
+        config = session.note_view(note)
+        details = []
+        if config is not None:
+            views.setdefault(config.id, note.id)
+            label = config.display_label(session.queries.get(config.query_id))
+            details.append(
+                f'<p class="subtitle">Saved view · {_esc(label)} · '
+                f'<a href="#session-query-{config.query_id}">Query {config.query_id}</a></p>'
+            )
+        elif note.query_id is not None:
+            details.append(
+                f'<p class="subtitle"><a href="#session-query-{note.query_id}">'
+                f"Query {note.query_id}</a></p>"
+            )
+        if note.text:
+            details.append(f'<p class="session-text">{_esc(note.text)}</p>')
+        if cites := note.observation_cites():
+            lines = []
+            for cite in cites:
+                selectors = list(cite.series) + [
+                    item for item in (cite.metric, cite.entity) if item
+                ]
+                if cite.from_ or cite.to:
+                    selectors.append(f"{cite.from_ or '…'} to {cite.to or '…'}")
+                lines.append(f"<li>{_esc(' · '.join(selectors))}</li>")
+            details.append('<ul aria-label="Citations">' + "".join(lines) + "</ul>")
+        query = session.queries.get(config.query_id) if config else None
+        title = note.title or (query.name if query else None) or note.id
+        notes.append(
+            f'<article id="session-note-{_esc(note.id)}">'
+            f'<h3>{_esc(title)}</h3>{"".join(details)}</article>'
+        )
+
+    queries = []
+    for query in session.queries.values():
+        selectors = [
+            f'{label}: {_esc(", ".join(values))}'
+            for label, values in (
+                ("Metrics", query.metric),
+                ("Entities", query.entity),
+                ("Series", query.series),
+            )
+            if values
+        ]
+        if query.taxonomy:
+            selectors.append(f"Taxonomy: {_esc(query.taxonomy)}")
+        queries.append(
+            f'<li id="session-query-{query.id}">'
+            f'<strong>{_esc(query.name or f"Query {query.id}")}</strong> '
+            f'<span class="subtitle">#{query.id}'
+            f'{" · " + " · ".join(selectors) if selectors else ""}</span></li>'
+        )
+
+    blocks = []
+    for block in session.investigation.blocks:
+        if block.content:
+            blocks.append(f'<p class="session-text">{_esc(block.content)}</p>')
+        if block.ref:
+            if block.type == "note":
+                note_id = block.ref if block.ref in session.notes else None
+            else:
+                note_id = views.get(block.ref)
+            if block.type in ("note", "view", "analytical_config") and note_id:
+                anchor = f"session-note-{note_id}"
+            elif block.type == "query" and any(
+                str(qid) == block.ref for qid in session.queries
+            ):
+                anchor = f"session-query-{block.ref}"
+            else:
+                anchor = None
+            ref = _esc(block.ref)
+            if anchor:
+                ref = f'<a href="#{_esc(anchor)}">{ref}</a>'
+            blocks.append(f"<p>{_esc(block.type)}: {ref}</p>")
+    document = ""
+    if blocks:
+        document = (
+            f'<section><h2>{_esc(session.investigation.title or "Investigation")}</h2>'
+            f'{"".join(blocks)}</section>'
+        )
+    return (
+        f'<div id="jst-session-panel">{document}<section><h2>Notes</h2>'
+        f'{"".join(notes) or "<p>No Notes yet.</p>"}</section>'
+        f"<section><h2>Queries</h2>"
+        f'{("<ul>" + "".join(queries) + "</ul>") if queries else "<p>No queries yet.</p>"}'
+        "</section></div>"
+    )
+
+
 def render_html(model: PreviewModel) -> str:
     """Return a full HTML document for the investigation preview."""
-    if not any(p.charts for p in model.panels):
+    if model.session is None and not any(p.charts for p in model.panels):
         raise ValueError("PreviewModel has no charts to render.")
 
-    active = model.panels[0]
-    active_key = active.key or str(active.query_id)
+    active = model.active_panel
+    active_key = (active.key or str(active.query_id)) if active else ""
     active_inv = (
         model.tabs[0].id
         if model.tabs
-        else (active.investigation_id or model.investigation_id)
+        else ((active.investigation_id if active else "") or model.investigation_id)
     )
     multi_inv = len(model.tabs) > 1
     panels_html = "\n".join(
@@ -1161,18 +1256,37 @@ def render_html(model: PreviewModel) -> str:
         active_id=active_inv,
         report_notes=model.subtitle,
     )
-    details_html = _details_html(active.primary_chart)
+    details_html = _details_html(active.primary_chart if active else None)
 
-    entity_count = active.entity_count
+    entity_count = active.entity_count if active else 0
     entity_noun = "country" if entity_count == 1 else "countries"
     subtitle_html = (
-        f'<p class="subtitle">{_esc(model.subtitle)}</p>'
-        if model.subtitle
-        else ""
+        f'<p class="subtitle">{_esc(model.subtitle)}</p>' if model.subtitle else ""
     )
-    scope_label = "Project" if model.is_project else "Investigation"
+    scope_label = (
+        "Session"
+        if model.session is not None
+        else ("Project" if model.is_project else "Investigation")
+    )
+    session_html = (
+        render_session_sections(model.session) if model.session is not None else ""
+    )
     clone_slug = (model.project_id or model.investigation_id or "").strip()
     clone_cmd = f"jst clone {clone_slug}" if clone_slug else "jst clone"
+    clone_button = ""
+    if model.session is None:
+        clone_button = (
+            '<button type="button" class="btn" id="clone-btn" '
+            f'data-clone-cmd="{_esc(clone_cmd)}" '
+            f'title="Copy: {_esc(clone_cmd)}">Clone</button>'
+        )
+    entity_meta = ""
+    if active is not None:
+        entity_meta = (
+            '<span class="dot"></span>'
+            f'<span id="meta-entities">{entity_count} {entity_noun}</span>'
+        )
+    date_label = "Updated" if model.session is not None else "Published"
 
     details_payload = {
         (p.key or str(p.query_id)): {
@@ -1270,6 +1384,10 @@ def render_html(model: PreviewModel) -> str:
       font-size: 15px;
       max-width: 52rem;
     }}
+    #jst-session-panel section {{ margin-block: 24px; }}
+    #jst-session-panel article {{ border-top: 1px solid var(--border); }}
+    #jst-session-panel a {{ color: var(--accent); }}
+    .session-text {{ white-space: pre-wrap; }}
     .meta {{
       display: flex;
       flex-wrap: wrap;
@@ -1752,14 +1870,14 @@ def render_html(model: PreviewModel) -> str:
       <h1>{_esc(model.title)}</h1>
       {subtitle_html}
       <div class="meta">
-        <span>{_esc(_format_published(model.published))}</span>
+        <span>{_esc(_format_published(model.published, label=date_label))}</span>
         <span class="dot"></span>
         <span>{model.query_count} query{"s" if model.query_count != 1 else ""}</span>
-        <span class="dot"></span>
-        <span id="meta-entities">{entity_count} {entity_noun}</span>
+        {entity_meta}
       </div>
       {inv_tabs_html}
       {inv_blurb_html}
+      {session_html}
       <div id="panels">
         {panels_html}
       </div>
@@ -1773,9 +1891,7 @@ def render_html(model: PreviewModel) -> str:
         <button type="button" class="btn refresh" disabled title="Re-run jst preview to refresh">
           Refresh data
         </button>
-        <button type="button" class="btn" id="clone-btn"
-          data-clone-cmd="{_esc(clone_cmd)}"
-          title="Copy: {_esc(clone_cmd)}">Clone</button>
+        {clone_button}
       </div>
       <section class="details">
         <h3>Details</h3>
