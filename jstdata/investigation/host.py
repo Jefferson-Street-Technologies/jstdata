@@ -526,6 +526,10 @@ class InvestigationHost(App):
             key_display="H",
             priority=True,
         ),
+        # Same three major tabs, unlabelled: 1 Data, 2 Research, 3 History.
+        Binding("1", "major_data", "Data", show=False),
+        Binding("2", "major_research", "Research", show=False),
+        Binding("3", "major_history", "History", show=False),
         # Tree depth via arrows. Sibling nav on Ctrl+n/p; ``N`` is new minor tab.
         Binding("ctrl+n", "next_sibling", "Next sibling", show=False),
         Binding("ctrl+p", "prev_sibling", "Prev sibling", show=False),

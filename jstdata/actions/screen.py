@@ -26,8 +26,8 @@ class BaseScreen(Screen):
     Layout: session header → major tabs → (minor rail | body) → footer.
     Subclasses implement :meth:`compose_body`.
 
-    Major tabs: Data / Research / History (click or Shift+D/R/H).
-    Minor tabs: click or digits 1–9 (cap 9). ``+`` / ``N`` opens a new
+    Major tabs: Data / Research / History (click, 1/2/3, or Shift+D/R/H).
+    Minor tabs: click or digits 4–9 (cap 9). ``+`` / ``N`` opens a new
     minor tab in Data/Research. ``Q`` / ``w`` still number sidebar rows.
     """
 
@@ -305,9 +305,9 @@ class BaseScreen(Screen):
         if keys:
             text.append("\n" + "  ·  ".join(keys))
         if self.SHELL_ENABLED:
-            text.append("\nShift+D/R/H  Major views")
+            text.append("\n1–3  Data / Research / History")
             if self.query_one("#shell-pane-bar", PaneBar).display:
-                text.append("  ·  1–9  Switch views  ·  Shift+N  New view")
+                text.append("  ·  4–9  Switch views  ·  Shift+N  New view")
         self.query_one("#shell-help-keys", Label).update(text)
 
     def action_shell_context_help(self) -> None:
@@ -639,7 +639,12 @@ class BaseScreen(Screen):
         if sidebar is not None and getattr(sidebar, "_jumping", False):
             sidebar.handle_digit(digit)
             return
-        # Default: digits 1–9 switch Session minor tabs.
+        # 1/2/3 are the three major tabs. Later digits still pick minor tabs.
+        if digit in (1, 2, 3):
+            switch = getattr(self.app, "switch_major_tab", None)
+            if callable(switch):
+                switch(("data", "research", "history")[digit - 1])
+                return
         pick = getattr(self.app, "select_minor_tab_digit", None)
         if callable(pick) and pick(digit):
             return

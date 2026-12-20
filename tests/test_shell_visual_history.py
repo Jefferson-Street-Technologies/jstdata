@@ -93,6 +93,13 @@ def test_shell_underline_rail_and_context_help():
             await pilot.click("#shell-pane-bar", offset=(4, 3))
             assert app.requests == [("view", "hub"), ("close", "detail"), ("new",)]
 
+            await pilot.press("2")
+            assert app.major == "research"
+            await pilot.press("3")
+            assert app.major == "history"
+            await pilot.press("1")
+            assert app.major == "data"
+
             await pilot.press("question_mark")
             assert drawer.display
             assert "Switch views" in _widget_text(screen.query_one("#shell-help-keys"))

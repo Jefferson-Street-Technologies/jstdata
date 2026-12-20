@@ -85,9 +85,6 @@ class TableScreen(BaseScreen):
         Binding("left", "cursor_left", "Prev metric", show=False),
         Binding("right", "cursor_right", "Next metric", show=False),
         Binding("space", "collect", "Collect onto query", show=False),
-        Binding("1", "kind_cs", "CS", show=False),
-        Binding("2", "kind_ts", "TS", show=False),
-        Binding("3", "kind_mm", "MM", show=False),
     ]
 
     DEFAULT_CSS = """

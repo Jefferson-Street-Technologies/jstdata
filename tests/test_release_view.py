@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
-from jstdata.actions.release_view import rows_from_timeseries
-from jstdata.models import Entity, Observation, Series, TimeSeries
+from jstdata.actions.release_view import release_heading, rows_from_timeseries
+from jstdata.models import Entity, Observation, Release, Series, TimeSeries
 
 
 def _ts(
@@ -71,6 +71,29 @@ def test_rows_prefer_series_label_over_metric_cache():
     assert rows[0].metric_label == (
         "Accounts Payable, Current of Tronox Holdings plc"
     )
+
+
+def test_release_heading_uses_label_date_and_source_not_the_id():
+    title, meta = release_heading(
+        Release(
+            id="sec:0000320193:0000320193-26-000012",
+            label="Apple Inc. 10-Q (ingested 2026-02-01)",
+            release_date=date(2026, 1, 30),
+            source="SEC",
+        )
+    )
+    assert title == "Apple Inc. 10-Q"
+    assert "sec:0000320193" not in title
+    assert "sec:0000320193" not in meta
+    assert meta == "2026-01-30 · SEC"
+
+
+def test_release_heading_is_blank_when_the_payload_is_only_an_id():
+    title, meta = release_heading(
+        Release(id="yf:2026-12-08", label="yf:2026-12-08", release_date=date(2026, 12, 8), source="")
+    )
+    assert title == ""
+    assert meta == "2026-12-08"
 
 
 def test_rows_from_timeseries_empty_observations():
