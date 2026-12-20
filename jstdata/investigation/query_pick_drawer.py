@@ -163,19 +163,19 @@ class QueryPickDrawer(ModalScreen[QueryPickResult]):
                 markup=True,
             )
 
-    def on_mount(self) -> None:
+    async def on_mount(self) -> None:
         kind = self.resource_type.upper()
         label = self.resource_label
         self.query_one("#qpick-subtitle", Label).update(
             f"{kind}  ·  {label}\nPick a query, or create a new one."
         )
-        self._rebuild()
+        await self._rebuild()
         self.query_one("#qpick-list", ListView).focus()
 
-    def _rebuild(self) -> None:
+    async def _rebuild(self) -> None:
         list_view = self.query_one("#qpick-list", ListView)
-        list_view.clear()
-        list_view.append(
+        await list_view.clear()
+        await list_view.append(
             _QueryPickRow(
                 query_id=None,
                 name="New query",
@@ -202,13 +202,20 @@ class QueryPickDrawer(ModalScreen[QueryPickResult]):
             elif q.get("empty"):
                 bits.append("empty")
             detail = " · ".join(bits) if bits else f"id {qid}"
-            list_view.append(
+            await list_view.append(
                 _QueryPickRow(query_id=qid, name=name, detail=detail)
             )
+        list_view.index = 0
 
     def _highlighted(self) -> _QueryPickRow | None:
-        child = self.query_one("#qpick-list", ListView).highlighted_child
-        return child if isinstance(child, _QueryPickRow) else None
+        list_view = self.query_one("#qpick-list", ListView)
+        child = list_view.highlighted_child
+        if isinstance(child, _QueryPickRow):
+            return child
+        if list_view.index is None and list_view.children:
+            first = list_view.children[0]
+            return first if isinstance(first, _QueryPickRow) else None
+        return None
 
     def action_cancel(self) -> None:
         self.dismiss(None)

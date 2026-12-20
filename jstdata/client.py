@@ -381,11 +381,21 @@ class JSTDataClient:
     # --- Metrics ---
 
     def list_metrics(
-        self, limit: int = 100, offset: int = 0, sort_order: str = "asc"
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        sort_order: str = "asc",
+        sort_by: str = "name",
     ) -> List[Metric]:
-        """List all available metrics."""
+        """List metrics. ``sort_by`` is ``name`` or ``last_updated``."""
         data = self.make_request(
-            "metric", {"limit": limit, "offset": offset, "sort_order": sort_order}
+            "metric",
+            {
+                "limit": limit,
+                "offset": offset,
+                "sort_order": sort_order,
+                "sort_by": sort_by,
+            },
         )
         return [Metric.from_dict(m) for m in data["records"]]
 
@@ -395,10 +405,17 @@ class JSTDataClient:
         return Metric.from_dict(data)
 
     def get_metric_series(
-        self, metric_id: str, limit: int = 100, offset: int = 0
+        self,
+        metric_id: str,
+        limit: int = 100,
+        offset: int = 0,
+        sort_order: str = "asc",
     ) -> List[Series]:
-        """Get all series associated with a metric."""
-        data = self.make_request(f"metric/{metric_id}/series", {"limit": limit, "offset": offset})
+        """Get series for a metric, ordered by ``last_updated``."""
+        data = self.make_request(
+            f"metric/{metric_id}/series",
+            {"limit": limit, "offset": offset, "sort_order": sort_order},
+        )
         return [Series.from_dict(s) for s in data["records"]]
 
     def get_metric_taxonomies(
@@ -426,7 +443,7 @@ class JSTDataClient:
         ``start_date`` / ``end_date`` are inclusive ``YYYY-MM-DD`` bounds.
         Omit ``start_date`` for full history (still paginated). The API
         defaults ``end_date`` to today UTC. ``sort_order`` is by
-        ``release_date``.
+        ``release_timestamp``.
         """
         params: Dict[str, Any] = {
             "limit": limit,
@@ -534,10 +551,17 @@ class JSTDataClient:
         return Entity.from_dict(data)
 
     def get_entity_series(
-        self, entity_id: str, limit: int = 100, offset: int = 0
+        self,
+        entity_id: str,
+        limit: int = 100,
+        offset: int = 0,
+        sort_order: str = "asc",
     ) -> List[Series]:
-        """Get all series associated with an entity."""
-        data = self.make_request(f"entity/{entity_id}/series", {"limit": limit, "offset": offset})
+        """Get series for an entity, ordered by ``last_updated``."""
+        data = self.make_request(
+            f"entity/{entity_id}/series",
+            {"limit": limit, "offset": offset, "sort_order": sort_order},
+        )
         return [Series.from_dict(s) for s in data["records"]]
 
     def get_entity_relations(
@@ -641,10 +665,12 @@ class JSTDataClient:
         *,
         relation_direction: Optional[str] = None,
         relation_taxonomy: Optional[str] = None,
+        sort_by: Optional[str] = None,
     ) -> List[Entity]:
         """Search or list entities.
 
-        Omit ``query`` (or pass blank) to list the matching set in label order.
+        Omit ``query`` (or pass blank) to list the matching set. ``sort_by``
+        is ``label`` or ``last_updated`` and applies only to that listing.
         ``metric`` may be one id or many; ``mode`` is ``union`` or ``intersect``
         when more than one metric is given.
         ``relation`` filters to entities with a typed edge to an anchor
@@ -668,6 +694,8 @@ class JSTDataClient:
             params["relation_direction"] = relation_direction
         if relation_taxonomy:
             params["relation_taxonomy"] = relation_taxonomy
+        if sort_by:
+            params["sort_by"] = sort_by
         data = self.make_request("search/entities", params)
         return [Entity.from_dict(e) for e in data["records"]]
 
@@ -679,10 +707,12 @@ class JSTDataClient:
         mode: str = "union",
         limit: int = 5,
         offset: int = 0,
+        sort_by: Optional[str] = None,
     ) -> List[Metric]:
         """Search or list metrics.
 
-        Omit ``query`` (or pass blank) to list the matching set in name order.
+        Omit ``query`` (or pass blank) to list the matching set. ``sort_by``
+        is ``name`` or ``last_updated`` and applies only to that listing.
         ``entity`` may be one id or many; ``mode`` is ``union`` or ``intersect``
         when more than one entity is given.
         """
@@ -695,6 +725,8 @@ class JSTDataClient:
             params["mode"] = mode
         if taxonomy:
             params["taxonomy"] = taxonomy
+        if sort_by:
+            params["sort_by"] = sort_by
         data = self.make_request("search/metrics", params)
         return [Metric.from_dict(m) for m in data["records"]]
 
@@ -733,18 +765,21 @@ class JSTDataClient:
         accepted here; use :meth:`get_series_observations` for history.
         ``limit`` / ``offset`` paginate series, not observations.
 
-        ``sort_by`` is ``id`` (default catalog order) or ``value`` (rank by
+        ``sort_by`` is ``id`` (default catalog order), ``value`` (rank by
         the chronologically last observation in each series' window,
-        descending). ``taxonomy`` restricts to series whose entities have an
-        identity relation to that taxonomy. ``release_id`` filters to one or
-        more provenance releases.
+        descending), or ``release_timestamp`` (rank by that observation's
+        release time, descending). ``taxonomy`` restricts to series whose
+        entities have an identity relation to that taxonomy. ``release_id``
+        filters to one or more provenance releases.
         """
         if head is not None and tail is not None:
             raise InvalidInputError("Provide exactly one of 'head' or 'tail'.")
         if head is None and tail is None:
             tail = DEFAULT_QUERY_TAIL
-        if sort_by is not None and sort_by not in ("id", "value"):
-            raise InvalidInputError("'sort_by' must be 'id' or 'value'.")
+        if sort_by is not None and sort_by not in ("id", "value", "release_timestamp"):
+            raise InvalidInputError(
+                "'sort_by' must be 'id', 'value', or 'release_timestamp'."
+            )
 
         params: Dict[str, Any] = {
             "metric": metric,

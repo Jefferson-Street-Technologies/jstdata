@@ -235,6 +235,8 @@ def test_research_new_query_opens_search_without_staging(tmp_path):
         _, app = _host(tmp_path)
         async with app.run_test() as pilot:
             await pilot.pause()
+            await pilot.press("2")
+            await pilot.pause()
             await pilot.press("N")
             await pilot.pause()
             assert isinstance(app.screen, UniversalSearchModal)

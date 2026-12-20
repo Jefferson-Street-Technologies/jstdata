@@ -363,6 +363,89 @@ class QueryContextMenu(ModalScreen[str | None]):
         self.dismiss(None)
 
 
+class NoteContextMenu(ModalScreen[str | None]):
+    """Contextual actions for a sidebar note: edit or delete."""
+
+    DEFAULT_CSS = """
+    NoteContextMenu {
+        align: center middle;
+        background: rgba(0, 0, 0, 0.35);
+    }
+    #nctx-box {
+        width: 42;
+        height: auto;
+        border: tall #525252;
+        background: #111111;
+        padding: 1 2;
+    }
+    #nctx-kicker { color: #a3a3a3; height: 1; margin-bottom: 1; }
+    #nctx-title {
+        color: #fafafa;
+        text-style: bold;
+        height: auto;
+        max-height: 2;
+        margin-bottom: 1;
+    }
+    #nctx-actions { height: 1; }
+    #nctx-hint { color: #666; margin-top: 1; }
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel", show=False),
+        Binding("e", "edit", "Edit", show=False),
+        Binding("d", "delete", "Delete", show=False),
+        Binding("x", "delete", "Delete", show=False),
+    ]
+
+    def __init__(self, *, note_id: str, label: str) -> None:
+        super().__init__()
+        self.note_id = note_id
+        self._label = label
+
+    def compose(self) -> ComposeResult:
+        from .ui_primitives import ActionButton
+
+        with Vertical(id="nctx-box"):
+            yield Label(f"Note {self.note_id}", id="nctx-kicker")
+            yield Label(self._label or self.note_id, id="nctx-title")
+            with Horizontal(id="nctx-actions"):
+                yield ActionButton(
+                    "Edit",
+                    action_id="edit",
+                    shortcut="e",
+                    variant="secondary",
+                    id="nctx-edit",
+                )
+                yield ActionButton(
+                    "Delete",
+                    action_id="delete",
+                    shortcut="x",
+                    variant="secondary",
+                    id="nctx-delete",
+                )
+            yield Label(
+                "[bold]esc[/bold] cancel",
+                id="nctx-hint",
+                markup=True,
+            )
+
+    def on_action_button_pressed(self, event) -> None:  # noqa: ANN001
+        event.stop()
+        if event.button_id == "edit":
+            self.action_edit()
+        elif event.button_id == "delete":
+            self.action_delete()
+
+    def action_edit(self) -> None:
+        self.dismiss("edit")
+
+    def action_delete(self) -> None:
+        self.dismiss("delete")
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class AnnotationModal(ModalScreen[str | None]):
     """Edit freeform investigation-level annotations (name + body)."""
 
@@ -503,30 +586,9 @@ class InvestigationHost(App):
             key_display=":",
             priority=True,
         ),
-        # ``g`` opens investigation Home; Shift+H is the History major tab.
+        # ``g`` opens investigation Home.
         Binding("g", "go_home", "Home", key_display="g"),
-        Binding(
-            "D",
-            "major_data",
-            "Data",
-            key_display="D",
-            priority=True,
-        ),
-        Binding(
-            "R",
-            "major_research",
-            "Research",
-            key_display="R",
-            priority=True,
-        ),
-        Binding(
-            "H",
-            "major_history",
-            "History",
-            key_display="H",
-            priority=True,
-        ),
-        # Same three major tabs, unlabelled: 1 Data, 2 Research, 3 History.
+        # 1 Data, 2 Research, 3 History.
         Binding("1", "major_data", "Data", show=False),
         Binding("2", "major_research", "Research", show=False),
         Binding("3", "major_history", "History", show=False),
@@ -600,6 +662,8 @@ class InvestigationHost(App):
         self.shell_tabs = ShellTabState()
         self.shell_tabs.ensure_data_hub()
         self.shell_tabs.ensure_research_overview()
+        self._data_views_session: str | None = None
+        self._data_views_ready = False
         # Analytical table tabs are created per named-query config (not sticky).
         self._order: list[int] = []
         self._ws_order: list[int] = []
@@ -747,6 +811,13 @@ class InvestigationHost(App):
                             self._activate_minor_tab(self.shell_tabs.active_id())
                     elif qid is not None and not nid:
                         tab.label = session.queries[qid].name or f"Query {qid}"
+                for tab in self.shell_tabs.list_minors("data"):
+                    if tab.kind != "table":
+                        continue
+                    active = self.shell_tabs.active_id() == tab.id
+                    self.shell_tabs.close_minor(tab.id, major="data")
+                    if active:
+                        self._activate_minor_tab(self.shell_tabs.active_id())
             self.refresh_shell_chrome()
 
     def refresh_workspace_drawer(self) -> None:
@@ -883,8 +954,11 @@ class InvestigationHost(App):
             if self._session_runtime:
                 from .shell import ShellTabState
 
+                self._persist_data_views()
+                self._data_views_ready = False
                 self.shell_tabs = ShellTabState()
-                self.switch_major_tab("research")
+                self._restore_data_views(sid)
+                self.switch_major_tab("data")
             else:
                 self._snapshot_mtimes()
                 self._show_current_action(reset=force_screen)
@@ -1015,6 +1089,8 @@ class InvestigationHost(App):
             qid = action.args.get("query_id")
             if qid is not None:
                 self.open_query_view(int(qid))
+                if self._session_runtime:
+                    return
                 try:
                     now = self.investigation.get_action(self.active.action)
                 except InvestigationError:
@@ -1087,6 +1163,19 @@ class InvestigationHost(App):
             self.persist_active_workspace()
             self.notify(f"Taxonomy set to {resource_id}")
             return
+        if self._session_runtime and resource_type in {
+            "entity",
+            "metric",
+            "release",
+            "series",
+        }:
+            pane = None
+            if resource_type == "entity":
+                pane = "metrics"
+            elif resource_type == "metric":
+                pane = "definition"
+            self._open_data_resource(resource_type, resource_id, name, pane=pane)
+            return
         if resource_type == "metric":
             self.open_child_view(
                 "metric",
@@ -1152,8 +1241,13 @@ class InvestigationHost(App):
         context: Optional[ResearchContext] = None,
         args: Optional[dict] = None,
         description: Optional[str] = None,
+        record_history: bool = True,
     ) -> None:
         """Open a child route; only legacy/tutorial contexts persist a tree."""
+        if record_history:
+            resource_id = self._inspect_resource_id(action_type, context, args)
+            if resource_id:
+                self._record_resource_inspect(action_type, resource_id)
         if self._session_runtime:
             self._route_back.append(self._route)
             self._route = Action(id=-1, type=action_type, args=args or {},
@@ -1840,6 +1934,59 @@ class InvestigationHost(App):
         self._reload_everything(force_screen=True)
         self.notify(f"Removed tab {inv_id}")
 
+    def _data_session_id(self) -> str | None:
+        if self.active is None:
+            return None
+        return getattr(self.active, "session", None) or self.active.investigation
+
+    def _persist_data_views(self) -> None:
+        if not self._data_views_ready:
+            return
+        session_id = self._data_views_session or self._data_session_id()
+        if not session_id:
+            return
+        from .data_views import save_data_views
+
+        try:
+            save_data_views(
+                session_id,
+                self.shell_tabs.list_minors("data"),
+                self.shell_tabs.active_id("data"),
+                app_dir=self.app_dir,
+            )
+        except Exception:  # noqa: BLE001
+            return
+
+    def _restore_data_views(self, session_id: str | None) -> None:
+        self.shell_tabs.ensure_data_hub()
+        self.shell_tabs.ensure_research_overview()
+        self._data_views_session = session_id
+        if not session_id:
+            self._data_views_ready = True
+            return
+        from .data_views import load_data_views, migrate_observation_tabs
+        from .shell import MinorTab
+
+        try:
+            tabs, active_id = load_data_views(session_id, app_dir=self.app_dir)
+        except Exception:  # noqa: BLE001
+            tabs, active_id = [], None
+        tabs, active_id = migrate_observation_tabs(tabs, active_id)
+        for tab in tabs:
+            if not isinstance(tab, MinorTab):
+                continue
+            if tab.kind == "table":
+                if tab.id == active_id:
+                    active_id = "data-hub"
+                continue
+            try:
+                self.shell_tabs.add_minor(tab, major="data", activate=False)
+            except ValueError:
+                break
+        if active_id:
+            self.shell_tabs.select_minor(active_id, major="data")
+        self._data_views_ready = True
+
     def refresh_shell_chrome(self, screen: Screen | None = None) -> None:
         """Push project/tabs/sidebar state into the front BaseScreen shell."""
         from ..actions.screen import BaseScreen
@@ -1931,7 +2078,7 @@ class InvestigationHost(App):
                 active_qid = None
             if active_qid is None:
                 tab = self.shell_tabs.get(
-                    self.shell_tabs.active_id("research") or ""
+                    self.shell_tabs.active_id() or ""
                 )
                 if tab is not None and tab.kind == "table":
                     qid = tab.payload.get("query_id")
@@ -1943,6 +2090,33 @@ class InvestigationHost(App):
             queries,
             active_query_id=active_qid if show_queries else None,
         )
+        notes = []
+        active_note_id = None
+        if show_queries:
+            session = self._load_active_session()
+            if session:
+                for note in sorted(session.notes.values(), key=lambda n: n.id):
+                    query = session.queries.get(note.query_id) if note.query_id else None
+                    title = (
+                        note.title
+                        or (query.name if query and note.view else None)
+                        or note.id
+                    )
+                    notes.append(
+                        {
+                            "id": note.id,
+                            "title": title,
+                            "has_view": session.note_view(note) is not None,
+                        }
+                    )
+            tab = self.shell_tabs.get(self.shell_tabs.active_id() or "")
+            if tab is not None:
+                active_note_id = tab.payload.get("note_id")
+        sidebar.refresh_notes(
+            notes,
+            active_note_id=active_note_id if show_queries else None,
+        )
+        self._persist_data_views()
 
     def action_universal_search(self) -> None:
         """Open universal search (``/``).
@@ -1967,7 +2141,12 @@ class InvestigationHost(App):
             action = result.get("action")
             if action == "inspect":
                 if context == "data" and kind in {"entity", "metric", "release", "series"}:
-                    self._open_data_resource(kind, rid, label)
+                    pane = None
+                    if kind == "entity":
+                        pane = "metrics"
+                    elif kind == "metric":
+                        pane = "definition"
+                    self._open_data_resource(kind, rid, label, pane=pane)
                 else:
                     self.open_resource_view(kind, rid, label=label)
             elif action in {"collect", "add_to_query"}:
@@ -1986,10 +2165,9 @@ class InvestigationHost(App):
         ), done)
 
     def _active_query_id(self) -> int | None:
-        if self.shell_tabs.major == "research":
-            tab = self.shell_tabs.get(self.shell_tabs.active_id() or "")
-            if tab and tab.kind == "table":
-                return tab.payload.get("query_id")
+        tab = self.shell_tabs.get(self.shell_tabs.active_id() or "")
+        if tab and tab.kind == "table":
+            return tab.payload.get("query_id")
         if not self._session_runtime and self.investigation and self.active:
             action = self.investigation.actions.get(self.active.action)
             if action and action.type in {"query", "table"}:
@@ -2015,6 +2193,16 @@ class InvestigationHost(App):
                 }
             )
         return rows
+
+    def add_resource_to_query(self, resource_type: str, resource_id: str) -> None:
+        """Pick a query, or create one, then add this entity or metric."""
+        if resource_type not in {"metric", "entity", "series"}:
+            self.notify(f"Cannot add {resource_type} to a query", severity="warning")
+            return
+        if not resource_id:
+            self.notify("No resource selected", severity="warning")
+            return
+        self._collect_resource_pick_query(resource_type, resource_id)
 
     def _collect_resource(self, resource_type: str, resource_id: str) -> None:
         if resource_type not in {"metric", "entity", "series"}:
@@ -2309,7 +2497,7 @@ class InvestigationHost(App):
         return action
 
     def open_query_view(self, query_id: int) -> None:
-        """Open analytical Research for a query (TS/CS/MM — not chart workbench)."""
+        """Open a query on the Research tab (TS/CS/MM — not chart workbench)."""
         if not self.investigation:
             self.notify("No investigation loaded", severity="error")
             return
@@ -3498,13 +3686,15 @@ class InvestigationHost(App):
         if query is None:
             self.notify("Choose a query in Research first", severity="warning")
             return
+        self.shell_tabs.ensure_research_overview()
+        self._sync_research_note_tabs()
         self.shell_tabs.major = "research"
         tab_id = f"note:{note_id}" if note_id else f"table:q:{query_id}"
         tab = self.shell_tabs.get(tab_id, major="research")
         if config is None:
             config = self.analytical_config_for_table(config_id)
         if config is None and tab:
-            config = tab.payload.get("config")
+            config = self._table_config_from_payload(tab.payload)
         if config is None:
             config = table_config(query, kind=kind)
         elif kind and kind != config.kind:
@@ -3601,22 +3791,43 @@ class InvestigationHost(App):
         self._open_universal_search(context="data", resource=resource)
 
     def _open_data_resource(
-        self, kind: str, resource_id: str, label: str
+        self,
+        kind: str,
+        resource_id: str,
+        label: str,
+        *,
+        pane: str | None = None,
     ) -> None:
         from .shell import MinorTab
 
         tab_id = f"{kind}:{resource_id}"
+        existing = self.shell_tabs.get(tab_id, major="data")
+        payload = {"id": resource_id}
+        if pane:
+            payload["pane"] = pane
+        elif existing is not None and existing.payload.get("pane"):
+            payload["pane"] = existing.payload.get("pane")
+        elif kind == "entity":
+            payload["pane"] = "metrics"
+        elif kind == "metric":
+            payload["pane"] = "definition"
         tab = MinorTab(
             id=tab_id,
             label=(label or resource_id)[:28],
             kind=kind,
-            payload={"id": resource_id},
+            payload=payload,
         )
         try:
-            self.shell_tabs.add_minor(tab, major="data", activate=True)
+            opened = self.shell_tabs.add_minor(tab, major="data", activate=True)
         except ValueError as exc:
             self.notify(str(exc), severity="warning")
             return
+        if pane:
+            opened.payload["pane"] = pane
+        elif "pane" not in opened.payload:
+            opened.payload["pane"] = payload.get("pane")
+        if label:
+            opened.label = (label or resource_id)[:28]
         self.shell_tabs.major = "data"
         if label:
             remember = getattr(self, "remember_label", None)
@@ -3624,8 +3835,26 @@ class InvestigationHost(App):
                 remember(resource_id, label)
             else:
                 self.labels[resource_id] = label
+        self._record_resource_inspect(kind, resource_id)
         self._activate_minor_tab(tab_id)
         self.refresh_shell_chrome()
+
+    def open_catalog_tile(
+        self,
+        *,
+        kind: str,
+        resource_id: str,
+        label: str,
+    ) -> None:
+        """Open a catalog tile on the matching Data resource page."""
+        if kind in {"entity", "metric"}:
+            self._open_data_resource(
+                kind, resource_id, label, pane="observations"
+            )
+            return
+        self.open_latest_observations(
+            kind=kind, resource_id=resource_id, label=label
+        )
 
     def _show_data_resource_view(
         self, kind: str, resource_id: str, label: str
@@ -3643,11 +3872,19 @@ class InvestigationHost(App):
             ctx = focus_replace_context(parent, series=[resource_id])
         else:
             ctx = None
+        args: dict | None
+        if kind == "series":
+            args = {"series_id": resource_id}
+        else:
+            tab = self.shell_tabs.get(f"{kind}:{resource_id}", major="data")
+            pane = (tab.payload or {}).get("pane") if tab is not None else None
+            args = {"pane": pane} if pane else None
         self.open_child_view(
             kind,
             context=ctx,
-            args={"series_id": resource_id} if kind == "series" else None,
+            args=args,
             description=label or resource_id,
+            record_history=False,
         )
 
     def _activate_minor_tab(self, tab_id: str | None) -> None:
@@ -3665,10 +3902,14 @@ class InvestigationHost(App):
             self.action_go_home()
             return
         if tab.kind == "table":
-            config = tab.payload.get("config")
+            config = self._table_config_from_payload(tab.payload)
             if config is None or self.analytical_query_for_table(config.query_id) is None:
-                self.action_go_home()
+                if self.shell_tabs.major == "data":
+                    self.select_minor_tab("data-hub")
+                else:
+                    self.action_go_home()
                 return
+            tab.payload["config"] = config
             self.open_child_view("table", args={"config": config, "query_id": config.query_id},
                                  description=tab.label)
             if self._session_runtime:
@@ -3687,6 +3928,11 @@ class InvestigationHost(App):
             if qid is not None:
                 self.open_query_view(int(qid))
             return
+        if tab.kind == "observations":
+            self._show_latest_observations(tab)
+            if self._session_runtime:
+                self._route_back.clear()
+            return
         if tab.kind in {"entity", "metric", "release", "series"}:
             rid = str(tab.payload.get("id") or "")
             if rid:
@@ -3701,6 +3947,58 @@ class InvestigationHost(App):
                     self._activate_action(int(aid))
                 except Exception:  # noqa: BLE001
                     pass
+
+    def open_latest_observations(
+        self,
+        *,
+        kind: str,
+        resource_id: str,
+        label: str,
+        placeholder_rows=None,
+    ) -> None:
+        """Open the latest-observations table for one catalog tile."""
+        from .shell import MinorTab
+
+        tab_id = f"obs:{kind}:{resource_id}"
+        tab = MinorTab(
+            id=tab_id,
+            label=(label or "Observations")[:28],
+            kind="observations",
+            payload={
+                "kind": kind,
+                "id": resource_id,
+                "rows": placeholder_rows,
+            },
+        )
+        try:
+            self.shell_tabs.add_minor(tab, major="data", activate=True)
+        except ValueError as exc:
+            self.notify(str(exc), severity="warning")
+            return
+        self.shell_tabs.major = "data"
+        self._record_resource_inspect(kind, resource_id)
+        self._activate_minor_tab(tab_id)
+        self.refresh_shell_chrome()
+
+    def _show_latest_observations(self, tab) -> None:
+        from .latest_observations import LatestObservationsScreen
+
+        self._pop_transient_overlays()
+        while len(self.screen_stack) > 2:
+            self.pop_screen()
+        payload = tab.payload or {}
+        screen = LatestObservationsScreen(
+            self.client,
+            kind=str(payload.get("kind") or "release"),
+            resource_id=str(payload.get("id") or ""),
+            label=tab.label,
+            placeholder_rows=payload.get("rows"),
+        )
+        if len(self.screen_stack) <= 1:
+            self.push_screen(screen)
+        else:
+            self.switch_screen(screen)
+        self.call_later(self.refresh_shell_chrome)
 
     def _show_data_hub(self) -> None:
         from .data_hub import DataHubScreen
@@ -3742,6 +4040,62 @@ class InvestigationHost(App):
 
 
 
+
+    def _inspect_resource_id(
+        self,
+        kind: str,
+        context: Optional[ResearchContext],
+        args: Optional[dict],
+    ) -> str | None:
+        if kind not in {"entity", "metric", "release"}:
+            return None
+        values = list(getattr(context, kind, None) or []) if context is not None else []
+        if values:
+            return str(values[0])
+        if args and args.get("id"):
+            return str(args["id"])
+        return None
+
+    def _record_resource_inspect(self, kind: str, resource_id: str) -> None:
+        """Log a Data inspection so it appears on the History tab."""
+        ops = {
+            "entity": ("metadata.entity", "entity_id"),
+            "metric": ("metadata.metric", "metric_id"),
+            "release": ("metadata.release", "release_id"),
+        }
+        spec = ops.get(kind)
+        session_id = self._session_id()
+        if spec is None or not resource_id or not session_id:
+            return
+        name, key = spec
+        client = self.client
+        app_dir = self.app_dir
+
+        def work() -> None:
+            from ..ops.session_commands import execute
+
+            try:
+                execute(
+                    name,
+                    {key: resource_id},
+                    session_id=session_id,
+                    client=client,
+                    actor="tui",
+                    app_dir=app_dir,
+                )
+            except Exception:  # noqa: BLE001 — inspection UI should still open
+                return
+
+            def refresh() -> None:
+                if self.shell_tabs.major == "history":
+                    self._show_history_screen()
+
+            try:
+                self.call_from_thread(refresh)
+            except Exception:  # noqa: BLE001
+                return
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _session_id(self) -> str | None:
         if self.active and getattr(self.active, "session", None):
@@ -3799,6 +4153,19 @@ class InvestigationHost(App):
 
         self.shell_tabs.add_minor(MinorTab("research-notes", "Notes", "notes"), major="research", activate=False)
 
+    def _table_config_from_payload(self, payload: dict | None):
+        from .analytical import AnalyticalConfig
+
+        config = (payload or {}).get("config")
+        if isinstance(config, AnalyticalConfig):
+            return config
+        if isinstance(config, dict):
+            try:
+                return AnalyticalConfig.from_dict(config)
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
     def _show_notes_screen(self) -> None:
         from .notes_screen import NotesScreen
 
@@ -3845,6 +4212,37 @@ class InvestigationHost(App):
                 self._submit_session_edit("note.edit", {"note_id": note_id, **self._note_form_data(note)})
 
         self.push_screen(NoteEditModal(session.notes[note_id]), done)
+
+    def open_sidebar_note(self, note_id: str) -> None:
+        session = self._load_active_session()
+        note = session.notes.get(note_id) if session else None
+        if note is None:
+            self.notify(f"Unknown Note {note_id!r}", severity="warning")
+            return
+        if session.note_view(note) is not None:
+            self.open_note_analytical_pin(note_id)
+            return
+        self.edit_session_note(note_id)
+
+    def open_note_context_menu(self, note_id: str, *, label: str = "") -> None:
+        session = self._load_active_session()
+        note = session.notes.get(note_id) if session else None
+        if note is None:
+            self.notify(f"Unknown Note {note_id!r}", severity="warning")
+            return
+        self.push_screen(
+            NoteContextMenu(note_id=note_id, label=label or note.title or note_id),
+            lambda result, nid=note_id: self._on_note_context_menu(nid, result),
+        )
+
+    def _on_note_context_menu(self, note_id: str, result: str | None) -> None:
+        if result == "edit":
+            self.edit_session_note(note_id)
+        elif result == "delete":
+            self.delete_session_note(note_id)
+
+    def delete_session_note(self, note_id: str) -> None:
+        self._submit_session_edit("note.remove", {"note_id": note_id})
 
     def open_note_analytical_pin(self, note_id: str) -> None:
         session = self._load_active_session()

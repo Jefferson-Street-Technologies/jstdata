@@ -21,6 +21,7 @@ from ..investigation.model import (
     Workspace,
     focus_replace_context,
 )
+from ..investigation.latest_observations import LatestObservationsPanel
 from ..investigation.ui_primitives import ActionButton
 from ..models import Entity, Metric, MetricTaxonomy, MetricVariant, Release
 from .associated_releases import collect_associated_releases
@@ -32,6 +33,7 @@ ASSOCIATES_PAGE = 50
 TAXONOMIES_PAGE = 100
 RELEASES_PAGE = 40
 SEARCH_DEBOUNCE_S = 0.3
+METRIC_PANES = ("definition", "observations", "entities", "releases")
 
 
 class EntityAssocRow(ListItem):
@@ -106,8 +108,9 @@ class MetricScreen(BaseScreen):
         Binding("enter", "confirm", "Open chart", priority=True),
         Binding("j", "cursor_down", "Cursor Down", show=False),
         Binding("k", "cursor_up", "Cursor Up", show=False),
-        Binding("tab", "cycle_pane", "Definition / entities / releases", priority=True),
+        Binding("tab", "cycle_pane", "Definition / observations / entities / releases", priority=True),
         Binding("d", "focus_definition", "Definition tab", show=False),
+        Binding("o", "focus_observations", "Observations tab", show=False),
         Binding("e", "focus_entities", "Entities tab", show=False),
         Binding("L", "focus_releases", "Releases tab", show=False),
         Binding("space", "collect", "Collect highlighted entity", show=False),
@@ -129,10 +132,16 @@ class MetricScreen(BaseScreen):
         color: $foreground-muted;
         height: 1;
     }
-    #metric-actions {
+    #metric-add-query {
+        width: auto;
         height: 1;
-        color: $foreground-muted;
-        margin: 0 0 0 0;
+        margin: 1 0;
+        color: $foreground;
+        background: $boost;
+        text-style: bold;
+    }
+    #metric-add-query:hover {
+        background: $surface-active;
     }
     #metric-tabs {
         height: 1;
@@ -180,7 +189,7 @@ class MetricScreen(BaseScreen):
     #assoc-filter:focus {
         border: tall $accent;
     }
-    #entities-list, #releases-list {
+    #entities-list, #releases-list, #metric-observations {
         height: 1fr;
         background: $background;
         display: none;
@@ -293,12 +302,14 @@ class MetricScreen(BaseScreen):
         workspace: Workspace,
         *,
         input_context: Optional[ResearchContext] = None,
+        pane: str | None = None,
         **kwargs,
     ) -> None:
         super().__init__()
         self.client = client
         self.workspace = workspace
         self._input_context = input_context
+        self._initial_pane = pane if pane in METRIC_PANES else "definition"
         self._metric_id: Optional[str] = None
         self._label: str = ""
         self._entities: list[Entity] = []
@@ -312,7 +323,7 @@ class MetricScreen(BaseScreen):
         self._variants: list[MetricVariant] = []
         self._metric_obj: Optional[Metric] = None
         self._releases: list[Release] = []
-        self._pane: str = "definition"
+        self._pane: str = self._initial_pane
         self.page_offset = 0
         self.has_more = False
         self.loading_more = False
@@ -335,12 +346,12 @@ class MetricScreen(BaseScreen):
         with Vertical(id="metric-body"):
             yield Label("", id="metric-title")
             yield Static("", id="metric-meta", markup=True)
-            yield Static(
-                "[bold]Inspect entity[/] ↵   "
-                "[bold]Collect entity[/] space   "
-                "[dim]a[/] this metric",
-                id="metric-actions",
-                markup=True,
+            yield ActionButton(
+                "Add to query",
+                action_id="add_to_query",
+                shortcut="a",
+                variant="secondary",
+                id="metric-add-query",
             )
             with Horizontal(id="metric-tabs"):
                 yield ActionButton(
@@ -349,6 +360,13 @@ class MetricScreen(BaseScreen):
                     shortcut="d",
                     variant="tab",
                     id="metric-tab-definition",
+                )
+                yield ActionButton(
+                    "Observations",
+                    action_id="focus_observations",
+                    shortcut="o",
+                    variant="tab",
+                    id="metric-tab-observations",
                 )
                 yield ActionButton(
                     "Entities",
@@ -376,6 +394,11 @@ class MetricScreen(BaseScreen):
                     id="assoc-filter",
                 )
             yield ListView(id="entities-list")
+            yield LatestObservationsPanel(
+                self.client,
+                kind="metric",
+                id="metric-observations",
+            )
             yield ListView(id="releases-list")
             with Vertical(id="metric-definition"):
                 with VerticalScroll(id="metric-def-desc-wrap"):
@@ -414,7 +437,10 @@ class MetricScreen(BaseScreen):
         if len(ctx.metric) > 1:
             note = f" (+{len(ctx.metric) - 1} more in context)"
         self._render_fields(self._metric_id, self._label, note=note)
-        self._focus_pane("definition")
+        self.query_one("#metric-observations", LatestObservationsPanel).bind_resource(
+            self._metric_id
+        )
+        self._focus_pane(self._initial_pane)
         # Prefer disk cache on first open; explicit ``r`` refreshes from network.
         self.call_later(
             lambda: self.load_metric(reset=True, reset_meta=True, refresh=False)
@@ -538,33 +564,54 @@ class MetricScreen(BaseScreen):
         extra = "+" if self.has_more else ""
         try:
             def_btn = self.query_one("#metric-tab-definition", ActionButton)
+            obs_btn = self.query_one("#metric-tab-observations", ActionButton)
             ent_btn = self.query_one("#metric-tab-entities", ActionButton)
             rel_btn = self.query_one("#metric-tab-releases", ActionButton)
             def_btn.set_label("Definition", shortcut="d")
+            obs_btn.set_label("Observations", shortcut="o")
             ent_btn.set_label(f"Entities ({n}{extra})", shortcut="e")
             rel_btn.set_label(f"Releases ({n_rel})", shortcut="L")
             def_btn.set_class(self._pane == "definition", "-active")
+            obs_btn.set_class(self._pane == "observations", "-active")
             ent_btn.set_class(self._pane == "entities", "-active")
             rel_btn.set_class(self._pane == "releases", "-active")
         except Exception:  # noqa: BLE001
             pass
+
+    def _observations_panel(self) -> LatestObservationsPanel:
+        return self.query_one("#metric-observations", LatestObservationsPanel)
+
+    def _remember_pane(self) -> None:
+        tabs = getattr(self.app, "shell_tabs", None)
+        if tabs is None or not self._metric_id:
+            return
+        tab = tabs.get(f"metric:{self._metric_id}", major="data")
+        if tab is not None:
+            tab.payload["pane"] = self._pane
 
     def _focus_pane(self, pane: str) -> None:
         self._pane = pane
         entities = pane == "entities"
         releases = pane == "releases"
         definition = pane == "definition"
+        observations = pane == "observations"
         self.query_one("#entities-list", ListView).display = entities
         self.query_one("#releases-list", ListView).display = releases
         wrap = self.query_one("#assoc-filter-wrap")
         wrap.set_class(entities, "-visible")
         wrap.display = entities
         self.query_one("#metric-definition").display = definition
+        panel = self._observations_panel()
+        panel.display = observations
         self._refresh_tabs()
+        self._remember_pane()
         if entities:
             self.query_one("#entities-list", ListView).focus()
         elif releases:
             self.query_one("#releases-list", ListView).focus()
+        elif observations:
+            panel.ensure_loaded()
+            panel.focus_table()
         else:
             try:
                 self.query_one("#metric-taxonomies", DataTable).focus()
@@ -579,6 +626,9 @@ class MetricScreen(BaseScreen):
     def action_focus_definition(self) -> None:
         self._focus_pane("definition")
 
+    def action_focus_observations(self) -> None:
+        self._focus_pane("observations")
+
     def action_focus_entities(self) -> None:
         self._focus_pane("entities")
 
@@ -589,7 +639,7 @@ class MetricScreen(BaseScreen):
         if isinstance(self.focused, Input):
             self.action_leave_filter()
             return
-        order = ["definition", "entities", "releases"]
+        order = list(METRIC_PANES)
         idx = order.index(self._pane) if self._pane in order else 0
         self._focus_pane(order[(idx + 1) % len(order)])
 
@@ -597,26 +647,32 @@ class MetricScreen(BaseScreen):
     def _on_tab_pressed(self, event: ActionButton.Pressed) -> None:
         if event.button_id == "focus_definition":
             self.action_focus_definition()
+        elif event.button_id == "focus_observations":
+            self.action_focus_observations()
         elif event.button_id == "focus_entities":
             self.action_focus_entities()
         elif event.button_id == "focus_releases":
             self.action_focus_releases()
+        elif event.button_id == "add_to_query":
+            self.action_collect_self()
 
     def footer_action_keys(self) -> list[str]:
         keys: list[str] = []
         if self._loaded:
-            keys.append("[bold]tab[/bold] def/entities/releases")
+            keys.append("[bold]tab[/bold] def/obs/entities/releases")
             if self._pane == "entities":
                 keys.append("[bold]/[/bold] filter")
                 keys.append("[bold]enter[/bold] chart")
                 keys.append("[bold]space[/bold] collect")
+            elif self._pane == "observations":
+                keys.append("[bold]o[/bold] observations")
             elif self._pane == "releases":
                 keys.append("[bold]enter[/bold] open release")
             else:
                 keys.append("[bold]enter[/bold] inspect row")
         else:
             keys.append("[bold]r[/bold] load")
-        keys.append("[bold]a[/bold] collect")
+        keys.append("[bold]a[/bold] add to query")
         return keys
 
     def coach_flags(self) -> set[str]:
@@ -632,6 +688,7 @@ class MetricScreen(BaseScreen):
         self.query_one("#assoc-filter", Input).value = ""
         # ``r`` forces a network refresh; pagination / filter reuse disk cache.
         self.load_metric(reset=True, reset_meta=True, refresh=True)
+        self._observations_panel().ensure_loaded(refresh=True)
 
     def action_focus_filter(self) -> None:
         if not self._loaded:
@@ -659,6 +716,9 @@ class MetricScreen(BaseScreen):
             table = self.query_one("#metric-taxonomies", DataTable)
             table.action_cursor_down()
             return
+        if self._pane == "observations":
+            self.query_one("#latest-obs-table", DataTable).action_cursor_down()
+            return
         lv_id = "#releases-list" if self._pane == "releases" else "#entities-list"
         lv = self.query_one(lv_id, ListView)
         if hasattr(lv, "action_cursor_down"):
@@ -670,6 +730,9 @@ class MetricScreen(BaseScreen):
         if self._pane == "definition":
             table = self.query_one("#metric-taxonomies", DataTable)
             table.action_cursor_up()
+            return
+        if self._pane == "observations":
+            self.query_one("#latest-obs-table", DataTable).action_cursor_up()
             return
         lv_id = "#releases-list" if self._pane == "releases" else "#entities-list"
         lv = self.query_one(lv_id, ListView)
@@ -694,20 +757,17 @@ class MetricScreen(BaseScreen):
         return super().check_action(action, parameters)
 
     def action_collect_self(self) -> None:
-        """Stage the focused metric (this page), not a list associate."""
+        """Add this metric to a query, picking or creating the query."""
         if not self._metric_id:
             self.notify("No metric in Input Context", severity="warning")
             return
-        added = stage_ids(
-            self.workspace,
-            self.app,
-            metric=self._metric_id,
-            labels={self._metric_id: self._label or self._metric_id},
-        )
-        if not added:
-            self.notify(f"{self._metric_id} already collected", severity="warning")
+        if hasattr(self.app, "remember_label"):
+            self.app.remember_label(self._metric_id, self._label or self._metric_id)
+        add = getattr(self.app, "add_resource_to_query", None)
+        if not callable(add):
+            self.notify("Host cannot add this metric to a query", severity="error")
             return
-        self.notify(f"Added metric {self._label or self._metric_id}")
+        add("metric", self._metric_id)
 
     def action_collect(self) -> None:
         """Stage the highlighted entity associate."""
@@ -739,6 +799,8 @@ class MetricScreen(BaseScreen):
             return
         if self._pane == "definition":
             self._inspect_definition_row()
+            return
+        if self._pane == "observations":
             return
         if not self._loaded:
             self.notify("Press r to load entities first", severity="warning")
@@ -1037,8 +1099,8 @@ class MetricScreen(BaseScreen):
         self.refresh_footer()
 
 
-def create_metric_screen(client, workspace, input_context=None, **kwargs):
-    return MetricScreen(client, workspace, input_context=input_context)
+def create_metric_screen(client, workspace, input_context=None, pane=None, **kwargs):
+    return MetricScreen(client, workspace, input_context=input_context, pane=pane)
 
 
 METRIC_VIEW = register(
@@ -1062,7 +1124,7 @@ METRIC_VIEW = register(
             ActionBinding(
                 "tab",
                 "cycle_pane",
-                "Switch definition / entities / releases",
+                "Switch definition / observations / entities / releases",
             ),
             ActionBinding("j / k", "cursor", "Move in the active list"),
             ActionBinding(
@@ -1073,7 +1135,7 @@ METRIC_VIEW = register(
             ActionBinding(
                 "a",
                 "collect_self",
-                "Collect this metric",
+                "Add this metric to a query",
             ),
             ActionBinding(
                 "space",

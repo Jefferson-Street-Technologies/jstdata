@@ -26,7 +26,7 @@ class BaseScreen(Screen):
     Layout: session header → major tabs → (minor rail | body) → footer.
     Subclasses implement :meth:`compose_body`.
 
-    Major tabs: Data / Research / History (click, 1/2/3, or Shift+D/R/H).
+    Major tabs: Data / Research / History (click or 1/2/3).
     Minor tabs: click or digits 4–9 (cap 9). ``+`` / ``N`` opens a new
     minor tab in Data/Research. ``Q`` / ``w`` still number sidebar rows.
     """
@@ -761,6 +761,29 @@ class BaseScreen(Screen):
     ) -> None:
         event.stop()
         fn = getattr(self.app, "action_new_query", None)
+        if callable(fn):
+            fn()
+
+    def on_research_sidebar_note_selected(
+        self, event: ResearchSidebar.NoteSelected
+    ) -> None:
+        fn = getattr(self.app, "open_sidebar_note", None)
+        if callable(fn):
+            fn(event.note_id)
+
+    def on_research_sidebar_note_menu(
+        self, event: ResearchSidebar.NoteMenu
+    ) -> None:
+        event.stop()
+        fn = getattr(self.app, "open_note_context_menu", None)
+        if callable(fn):
+            fn(event.note_id, label=event.label)
+
+    def on_research_sidebar_new_note(
+        self, event: ResearchSidebar.NewNote
+    ) -> None:
+        event.stop()
+        fn = getattr(self.app, "create_session_note", None)
         if callable(fn):
             fn()
 

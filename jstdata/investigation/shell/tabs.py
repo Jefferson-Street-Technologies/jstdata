@@ -28,9 +28,9 @@ class MinorTab:
 
 @dataclass
 class ShellTabState:
-    """In-memory tab chrome for one Session (not persisted in M2)."""
+    """In-memory tab chrome for one Session. Data views are saved locally."""
 
-    major: MajorTab = "research"
+    major: MajorTab = "data"
     minors: dict[MajorTab, list[MinorTab]] = field(
         default_factory=lambda: {
             "data": [],

@@ -15,7 +15,7 @@ def test_shell_tab_state_defaults():
     state = ShellTabState()
     state.ensure_data_hub()
     state.ensure_research_overview()
-    assert state.major == "research"
+    assert state.major == "data"
     assert state.list_minors("data")[0].kind == "hub"
     assert state.list_minors("research")[0].kind == "overview"
     assert state.list_minors("history") == []

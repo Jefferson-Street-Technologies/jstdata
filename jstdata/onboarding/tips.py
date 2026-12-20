@@ -42,18 +42,18 @@ _SCREENS = {
         'Press ":" to add Notes or queries to the Investigation.'
     ),
     "ResearchRootScreen": (
-        'Overview. Press "N" for a new Research table — pick kind + named query. '
+        'Overview. Press "N" for a new query. '
         '"Q" jumps queries; "/" searches.'
     ),
     "MetricScreen": (
-        'Tab switches Definition / Entities / Releases. "Enter" on an entity opens '
-        'a Research table; on a release opens that filing. "f" filters; "Space" adds '
-        'to a query (pick which on Data).'
+        'Tab switches Definition / Observations / Entities / Releases. "Enter" on an entity opens '
+        'a Data view; on a release opens that filing. "f" filters. '
+        'Press "a" or Add to query to put this metric on a query.'
     ),
     "EntityScreen": (
-        'Tab switches Metrics / Relationships / Releases. "Enter" on a metric opens '
-        'a Research table; on a release opens that filing. "f" filters metrics; '
-        '"Space" adds to a query (pick which on Data).'
+        'Tab switches Metrics / Observations / Relationships / Releases. "Enter" on a metric opens '
+        'a Data view; on a release opens that filing. "f" filters metrics. '
+        'Press "a" or Add to query to put this entity on a query.'
     ),
     "MetricsScreen": (
         'Press "r" to load metrics. "Space" adds to a query; "Enter" opens one.'
@@ -66,7 +66,7 @@ _SCREENS = {
         'Press "Enter" to create a query for this series. Use "m" or "e" for metadata.'
     ),
     "TableScreen": (
-        'Research updates when selections change. Use the CS/TS/MM controls for layout. '
+        'The view updates when selections change. Use the CS/TS/MM controls for layout. '
         'Press "s" to save the view as a Note.'
     ),
     "NotesScreen": (
@@ -74,8 +74,15 @@ _SCREENS = {
         'Press "Enter" to open its view or "e" to edit the same Note.'
     ),
     "DataHubScreen": (
-        'Press "/" to search entities, metrics, or releases. "e"/"m"/"l" scope the '
-        'same search. Open a result to inspect it before adding anything to a query.'
+        'Entities, Metrics, and Releases are the catalog tabs. Press "e", "m", or "l" '
+        'to switch, and "Enter" to open a tile. Press "/" to search. '
+        'Use Previous and Next to move through the list.'
+    ),
+    "LatestObservationsScreen": (
+        'Click a column heading to sort. "Esc" returns to the catalog.'
+    ),
+    "LatestObservationsPanel": (
+        'Click a column heading to sort the latest observations.'
     ),
     "HistoryScreen": (
         'Activity trail for this Session — no query list here. Press "u" to undo '

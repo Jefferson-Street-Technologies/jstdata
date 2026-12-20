@@ -275,37 +275,77 @@ def test_history_object_lineage_understands_legacy_and_saved_views():
 
 
 def test_catalog_scopes_share_read_only_search(tmp_path):
+    from jstdata.models import Entity
+
+    class CatalogClient:
+        def search_entities(self, limit, sort_by, offset=0):
+            return [Entity("united-states", "United States")]
+
+        def query(self, **kwargs):
+            return []
+
     class CatalogApp(_ShellApp):
-        def open_data_new_tab(self, *, kind):
-            self.push_screen(
-                UniversalSearchModal(
-                    object(), context="data", resource=kind, app_dir=tmp_path
-                ),
-                self.requests.append,
-            )
+        def __init__(self, screen):
+            super().__init__(screen)
+            self.client = CatalogClient()
+
+        def open_catalog_tile(self, **kwargs):
+            self.requests.append(kwargs)
 
     async def drive():
         app = CatalogApp(DataHubScreen())
         async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.click("#data-hub-entity")
-            search = app.screen
-            assert isinstance(search, UniversalSearchModal)
-            assert search.resource == "entity"
-            listing = search.query_one(ListView)
-            await listing.append(_Hit("entity", "test-id", "Test [Company]"))
+            await pilot.pause()
+            screen = app.screen
+            assert screen.query_one("#data-hub-entity")
+            assert screen.query_one("#data-hub-metric")
+            assert screen.query_one("#data-hub-release")
+            await pilot.pause()
+            listing = screen.query_one("#data-hub-list", ListView)
+            assert listing.children
             listing.index = 0
             listing.focus()
-            await pilot.press("space", "ctrl+enter")
-            assert app.screen is search
-            assert not app.requests
             await pilot.press("enter")
-            assert app.requests == [
-                {
-                    "action": "inspect",
-                    "type": "entity",
-                    "id": "test-id",
-                    "label": "Test [Company]",
-                }
-            ]
+            await pilot.pause()
+            assert app.requests
+            opened = app.requests[-1]
+            assert opened["kind"] == "entity"
+            assert opened["resource_id"] == "united-states"
+
+    asyncio.run(drive())
+
+
+def test_major_tabs_use_digits_not_shift_letters(tmp_path):
+    from jstdata.investigation.active import ActiveContext, save_active
+    from jstdata.investigation.host import InvestigationHost
+    from jstdata.onboarding import mark_prompted
+
+    class Client:
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: []
+
+    create_session("demo", app_dir=tmp_path)
+    save_active(ActiveContext(investigation="demo", session="demo"), app_dir=tmp_path)
+    mark_prompted(tmp_path)
+
+    async def drive():
+        app = InvestigationHost(Client(), app_dir=tmp_path)
+        async with app.run_test(size=(100, 28)) as pilot:
+            await pilot.pause()
+            assert app.shell_tabs.major == "data"
+            await pilot.press("D")
+            await pilot.press("R")
+            await pilot.press("H")
+            await pilot.pause()
+            assert app.shell_tabs.major == "data"
+            await pilot.press("2")
+            await pilot.pause()
+            assert app.shell_tabs.major == "research"
+            await pilot.press("3")
+            await pilot.pause()
+            assert app.shell_tabs.major == "history"
+            await pilot.press("1")
+            await pilot.pause()
+            assert app.shell_tabs.major == "data"
 
     asyncio.run(drive())

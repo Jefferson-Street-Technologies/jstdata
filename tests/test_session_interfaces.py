@@ -78,6 +78,11 @@ def test_headless_handoff_palette_and_view_note(tmp_path, monkeypatch):
         app = InvestigationHost(Client(), app_dir=tmp_path)
         async with app.run_test(size=(110, 30)) as pilot:
             await pilot.pause()
+            from jstdata.investigation.data_hub import DataHubScreen
+
+            assert isinstance(app.screen, DataHubScreen)
+            await pilot.press("2")
+            await pilot.pause()
             assert isinstance(app.screen, ResearchOverview)
             await pilot.press("colon")
             await pilot.pause()
@@ -88,6 +93,7 @@ def test_headless_handoff_palette_and_view_note(tmp_path, monkeypatch):
                     break
                 await pilot.pause(0.03)
             assert app.screen.query_one(DataTable).row_count == 1
+            assert app.shell_tabs.major == "research"
             app.switch_major_tab("data")
             await pilot.pause()
             app.switch_major_tab("research")
@@ -114,6 +120,7 @@ def test_headless_handoff_palette_and_view_note(tmp_path, monkeypatch):
             await pilot.pause()
             await pilot.press(*"open note n-1", "enter")
             await pilot.pause()
+            assert app.shell_tabs.major == "research"
             assert app.shell_tabs.active_id() == "note:n-1"
             event = next(row for row in get_store(app_dir=tmp_path).list_events(investigation_id="demo")
                          if row["operation"] == "note.edit")

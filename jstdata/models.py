@@ -48,14 +48,26 @@ def _parse_date(value: Any) -> date:
     raise ValueError(f"Cannot parse date from {value!r}")
 
 
+def _optional_datetime(value: Any) -> Optional[datetime]:
+    if value in (None, ""):
+        return None
+    parsed = _parse_datetime(value)
+    return None if parsed == datetime.min else parsed
+
+
 @dataclass(frozen=True)
 class Entity:
     id: str
     label: str
+    last_updated: Optional[datetime] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Entity":
-        return cls(id=data["id"], label=data["label"])
+        return cls(
+            id=data["id"],
+            label=data["label"],
+            last_updated=_optional_datetime(data.get("last_updated")),
+        )
 
 
 @dataclass(frozen=True)
@@ -83,6 +95,7 @@ class Metric:
     name: str
     description: str = ""
     variants: List[MetricVariant] = field(default_factory=list)
+    last_updated: Optional[datetime] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Metric":
@@ -97,6 +110,7 @@ class Metric:
             name=data.get("name", data.get("label", "")),
             description=data.get("description") or "",
             variants=variants,
+            last_updated=_optional_datetime(data.get("last_updated")),
         )
 
 
@@ -138,6 +152,7 @@ class Release:
     label: str
     release_date: date
     source: str
+    release_timestamp: Optional[datetime] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Release":
@@ -146,6 +161,7 @@ class Release:
             label=data.get("label", ""),
             release_date=_parse_date(data["release_date"]),
             source=data.get("source", ""),
+            release_timestamp=_optional_datetime(data.get("release_timestamp")),
         )
 
 

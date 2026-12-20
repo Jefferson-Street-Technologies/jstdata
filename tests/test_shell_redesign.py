@@ -168,6 +168,8 @@ def test_research_sidebar_compose_has_no_workspace_or_current_query():
     # Workspace / CURRENT QUERY blocks removed from compose source.
     src = inspect.getsource(ResearchSidebar.compose)
     assert "sidebar-query-list" in src
+    assert "sidebar-note-list" in src
+    assert "Views" not in src
     assert "sidebar-ws-list" not in src
     assert "sidebar-compose-list" not in src
     assert "CURRENT QUERY" not in src

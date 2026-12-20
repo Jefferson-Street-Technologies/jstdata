@@ -34,9 +34,11 @@ install a pointer in an agent host. This file is for code contributors.
 The host (`jstdata/investigation/host.py`) composes Data, Research, and History
 with the shared shell in `jstdata/investigation/shell/`. Data is read-only
 until an explicit Add to query/New query action. Research tables use the
-same evaluator as the CLI; saving a view creates a Note. History supports
-inspection, supported reruns, and guarded undo. Use theme tokens, `:` for the
-palette, `?` for contextual keys, and Esc for one navigation level back.
+same evaluator as the CLI; saving a view creates a Note. Opening a Note
+reopens that view on the Research tab. The Research left panel lists
+Queries and Notes. History supports inspection,
+supported reruns, and guarded undo. Use theme tokens, `:` for the palette,
+`?` for contextual keys, and Esc for one navigation level back.
 
 Existing `ActionSpec` screen factories under `jstdata/actions/` supply
 reusable inspectors and renderers. Workspace, Remarks, and action trees

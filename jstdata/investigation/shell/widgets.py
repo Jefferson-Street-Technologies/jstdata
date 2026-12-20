@@ -22,7 +22,7 @@ ArmedRemove = Union[tuple[str, int], tuple[str, str, str]]
 
 
 class MajorTabBar(Static):
-    """Session major tabs: Data · Research · History (click or Shift+D/R/H)."""
+    """Session major tabs: Data · Research · History (click or 1/2/3)."""
 
     class Selected(Message):
         def __init__(self, major: MajorTab) -> None:
@@ -771,6 +771,70 @@ class _SidebarQueryRow(Static):
         sidebar.activate_query(self.query_id)
 
 
+class _SidebarNoteRow(Static):
+    """One note in the Research sidebar."""
+
+    DEFAULT_CSS = """
+    _SidebarNoteRow {
+        height: 1;
+        width: 100%;
+        padding: 0 1;
+        background: $panel;
+        border-left: solid $panel;
+        margin-bottom: 0;
+    }
+    _SidebarNoteRow:hover {
+        background: $boost;
+        border-left: solid $border-blurred;
+    }
+    _SidebarNoteRow.-active {
+        background: $surface-active;
+        border-left: solid $primary;
+    }
+    """
+
+    def __init__(
+        self,
+        note_id: str,
+        label: str,
+        *,
+        active: bool = False,
+    ) -> None:
+        super().__init__()
+        self.note_id = note_id
+        self.active = active
+        self._label = label
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(classes="sidebar-row"):
+            yield Label(
+                Text(self._label),
+                classes="sidebar-q-title",
+                markup=False,
+            )
+            yield Label("···", classes="sidebar-note-menu")
+
+    def on_mount(self) -> None:
+        self.set_class(self.active, "-active")
+
+    def on_click(self, event) -> None:  # noqa: ANN001
+        sidebar = _sidebar_owner(self)
+        if sidebar is None:
+            return
+        try:
+            menu = self.query_one(".sidebar-note-menu", Label)
+            if event.widget is menu or (
+                hasattr(event, "control") and event.control is menu
+            ):
+                event.stop()
+                sidebar.open_note_menu(self.note_id, self._label)
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        event.stop()
+        sidebar.activate_note(self.note_id)
+
+
 class _SidebarSectionHeader(Static):
     """Subheader between flat workspace resource groups."""
 
@@ -1035,6 +1099,20 @@ class ResearchSidebar(Static):
     class NewQuery(Message):
         """User asked to create a query."""
 
+    class NoteSelected(Message):
+        def __init__(self, note_id: str) -> None:
+            self.note_id = note_id
+            super().__init__()
+
+    class NoteMenu(Message):
+        def __init__(self, note_id: str, label: str) -> None:
+            self.note_id = note_id
+            self.label = label
+            super().__init__()
+
+    class NewNote(Message):
+        """User asked to create a note."""
+
     class QueryExpandToggled(Message):
         def __init__(self, query_id: int, expanded: bool) -> None:
             self.query_id = query_id
@@ -1081,6 +1159,40 @@ class ResearchSidebar(Static):
         height: 1fr;
         background: $surface;
         padding: 0 0 0 0;
+    }
+    #sidebar-notes-header {
+        height: 1;
+        width: 100%;
+        padding: 0 1;
+        margin-top: 1;
+        align: left middle;
+    }
+    #sidebar-notes-kicker {
+        color: $secondary;
+        text-style: bold;
+        height: 1;
+        width: 1fr;
+    }
+    #sidebar-new-note {
+        height: 1;
+    }
+    #sidebar-note-list {
+        height: auto;
+        max-height: 10;
+        background: $surface;
+        padding: 0 0 0 0;
+    }
+    .sidebar-note-menu {
+        width: 3;
+        height: 1;
+        color: $secondary;
+        text-style: bold;
+        content-align: center middle;
+        dock: right;
+    }
+    .sidebar-note-menu:hover {
+        color: $foreground;
+        background: $boost;
     }
     .sidebar-q-chevron {
         width: 2;
@@ -1212,9 +1324,13 @@ class ResearchSidebar(Static):
         self._jump_targets: list[Any] = []
         self._active_query_id: Optional[int] = None
         self._pending_queries: Optional[list[dict[str, Any]]] = None
+        self._pending_notes: Optional[list[dict[str, Any]]] = None
         self._expanded_query_ids: set[int] = set()
         self._queries_running = False
         self._queries_token = 0
+        self._notes_running = False
+        self._notes_token = 0
+        self._active_note_id: Optional[str] = None
         self._armed_remove: Optional[ArmedRemove] = None
         self._armed_timer: Optional[Timer] = None
 
@@ -1228,6 +1344,15 @@ class ResearchSidebar(Static):
                 id="sidebar-new-query",
             )
         yield VerticalScroll(id="sidebar-query-list")
+        with Horizontal(id="sidebar-notes-header"):
+            yield Label("Notes", id="sidebar-notes-kicker")
+            yield ActionButton(
+                "+ New",
+                action_id="new_note",
+                variant="ghost",
+                id="sidebar-new-note",
+            )
+        yield VerticalScroll(id="sidebar-note-list")
 
     def watch_sidebar_collapsed(self, collapsed: bool) -> None:
         self.set_class(collapsed, "-collapsed")
@@ -1238,6 +1363,16 @@ class ResearchSidebar(Static):
         # Opening a query expands its membership under the row.
         self._expanded_query_ids.add(int(query_id))
         self.post_message(self.QuerySelected(query_id))
+
+    def activate_note(self, note_id: str) -> None:
+        self.cancel_jump()
+        self.clear_armed_remove()
+        self.post_message(self.NoteSelected(note_id))
+
+    def open_note_menu(self, note_id: str, label: str) -> None:
+        self.cancel_jump()
+        self.clear_armed_remove()
+        self.post_message(self.NoteMenu(note_id, label or ""))
 
     def toggle_query_expand(self, query_id: int) -> None:
         qid = int(query_id)
@@ -1272,6 +1407,9 @@ class ResearchSidebar(Static):
         if event.button_id == "new_query":
             event.stop()
             self.post_message(self.NewQuery())
+        elif event.button_id == "new_note":
+            event.stop()
+            self.post_message(self.NewNote())
 
     def remove_resource(self, resource_type: str, resource_id: str) -> None:
         """First ✕ arms the tile; second confirms remove (no modal)."""
@@ -1452,6 +1590,71 @@ class ResearchSidebar(Static):
         self._queries_token += 1
         # Defer worker start until the app event loop is ready.
         self.call_later(self._launch_refresh_queries)
+
+    def refresh_notes(
+        self,
+        notes: list[dict[str, Any]],
+        *,
+        active_note_id: Optional[str] = None,
+    ) -> None:
+        """Show Session notes under the Notes heading."""
+        if self._active_note_id == active_note_id and self._pending_notes == notes:
+            return
+        self._active_note_id = active_note_id
+        self._pending_notes = list(notes)
+        n = len(notes)
+        try:
+            self.query_one("#sidebar-notes-kicker", Label).update(
+                f"Notes ({n})" if n else "Notes"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        self._notes_token += 1
+        self.call_later(self._launch_refresh_notes)
+
+    def _launch_refresh_notes(self) -> None:
+        if self.app is None or not self.is_mounted:
+            return
+        if getattr(self, "_pending_notes", None) is None:
+            return
+        if self._notes_running:
+            return
+        self._notes_running = True
+        self.run_worker(
+            self._refresh_notes_async,
+            exclusive=False,
+            group="sidebar-notes",
+            name="sidebar-notes",
+            exit_on_error=False,
+        )
+
+    async def _refresh_notes_async(self) -> None:
+        try:
+            while self.is_mounted:
+                token = self._notes_token
+                notes = getattr(self, "_pending_notes", None)
+                if notes is None:
+                    return
+                listing = self.query_one("#sidebar-note-list", VerticalScroll)
+                await listing.remove_children()
+                if not self.is_mounted:
+                    return
+                if token != self._notes_token:
+                    continue
+                widgets = [
+                    _SidebarNoteRow(
+                        str(note["id"]),
+                        str(note.get("title") or note["id"]),
+                        active=self._active_note_id == note["id"],
+                    )
+                    for note in notes
+                ]
+                if widgets:
+                    await listing.mount(*widgets)
+                if token == self._notes_token:
+                    return
+        finally:
+            self._notes_running = False
 
     def _launch_refresh_queries(self) -> None:
         if self.app is None or not self.is_mounted:
